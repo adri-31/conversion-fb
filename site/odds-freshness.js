@@ -124,10 +124,13 @@ els.results.addEventListener("submit", event => {
   document.getElementById("oddsEditFeedback").textContent = "Mises recalculées avec les cotes saisies.";
 });
 
-const modes = document.createElement("label");
-modes.innerHTML = 'Mode <select id="conversionMode"><option value="9">9 paris · 2 matchs</option><option value="21">21 paris · 3 matchs</option></select>';
-els.button.before(modes);
-const mode = document.getElementById("conversionMode");
+let mode = document.getElementById("conversionMode");
+if (!mode) {
+  const label = document.createElement("label");
+  label.innerHTML = 'Mode <select id="conversionMode"><option value="9">9 paris · 2 matchs</option><option value="21">21 paris · 3 matchs</option></select>';
+  els.button.before(label);
+  mode = label.querySelector("select");
+}
 const outcomes = ["1", "N", "2"];
 
 function coverage21(doubleOutcome) {
