@@ -154,7 +154,7 @@ function plan21(matches, issues, funds, books) {
   let best = null;
 
   // Try several balances between taking the best price and spreading spend.
-  for (const spread of [0, 0.5, 1, 2, 4, 8]) {
+  for (const spread of [-2, -1, 0, 0.5, 1, 2, 4, 8]) {
     const usage = target.map(() => 0);
     const assigned = prices.map(row => {
       let selected = -1;
@@ -162,7 +162,9 @@ function plan21(matches, issues, funds, books) {
       row.forEach((odd, index) => {
         if (odd <= 1) return;
         const cost = 1 / (odd - 1) / target[index];
-        const score = cost * (1 + spread * usage[index] / Math.max(...usage, cost));
+        const score = spread < 0
+          ? (1 + (spread === -2 ? 0.35 : 0.12) * usage[index] / Math.max(...usage, cost)) / (odd - 1)
+          : cost * (1 + spread * usage[index] / Math.max(...usage, cost));
         if (score < lowest) {
           selected = index;
           lowest = score;
@@ -213,7 +215,7 @@ function show21(plan, funds, books) {
     <h2>Conversion en 21 paris</h2>
     <p>${money(plan.cash)} de cash minimum · ${money(plan.totalFreebets)} de freebets utilisés · ${pct(plan.conversion)}</p>
     <ul>${plan.matches.map(match => `<li>${escapeHtml(match.title)} · ${kickoff(match)}</li>`).join("")}</ul>
-    <p>18 triplés et 3 doublés couvrent les 27 scénarios. Recherche sur les 16 matchs les mieux cotés parmi les bookmakers sélectionnés.</p>
+    <p>18 triplés et 3 doublés couvrent les 27 scénarios. Recherche sur une présélection de 24 matchs maximum, selon la marge et l’équilibre des cotes.</p>
     <div style="overflow:auto"><table><thead><tr><th>Pari</th><th>Book</th><th>Cote</th><th>Freebet</th></tr></thead>
     <tbody>${plan.rows.map(row => `<tr><td>${row.issue.map((outcome, index) => escapeHtml(outcomeText(plan.matches[index], outcome))).join("<br>")}</td><td>${BOOKS[row.book]}</td><td>${row.odd.toFixed(2)}</td><td>${money(row.stake)}</td></tr>`).join("")}</tbody></table></div>
     <form id="edit21" class="odds-check"><h3>Vérifier les cotes</h3>
@@ -239,9 +241,17 @@ calculate = async function () {
   const score = match => Math.max(...books.map(book =>
     1 / outcomes.reduce((sum, outcome) => sum + 1 / match.books[book][outcome], 0)
   ));
-  const events = dataset.events.filter(match => Date.parse(match.time) > cutoff &&
+  const eligible = dataset.events.filter(match => Date.parse(match.time) > cutoff &&
     books.every(book => outcomes.every(outcome => Number(match.books?.[book]?.[outcome]) > 1))
-  ).sort((a, b) => score(b) - score(a)).slice(0, 16);
+  );
+  const byMargin = [...eligible].sort((a, b) => score(b) - score(a));
+  const balanceScore = match => Math.max(...books.map(book => {
+    const prices = outcomes.map(outcome => Number(match.books[book][outcome]));
+    return 1 / (prices.reduce((sum, odd) => sum + 1 / odd, 0)
+      * Math.pow(Math.max(...prices) / Math.min(...prices), 0.15));
+  }));
+  const byBalance = [...eligible].sort((a, b) => balanceScore(b) - balanceScore(a));
+  const events = [...new Set([...byMargin.slice(0, 16), ...byBalance.slice(0, 16)])].slice(0, 24);
 
   els.button.disabled = true;
   mode.disabled = true;
