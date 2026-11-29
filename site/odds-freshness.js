@@ -123,3 +123,184 @@ els.results.addEventListener("submit", event => {
   els.results.innerHTML = resultHtml(updated, lastBalances);
   document.getElementById("oddsEditFeedback").textContent = "Mises recalculées avec les cotes saisies.";
 });
+
+const modes = document.createElement("label");
+modes.innerHTML = 'Mode <select id="conversionMode"><option value="9">9 paris · 2 matchs</option><option value="21">21 paris · 3 matchs</option></select>';
+els.button.before(modes);
+const mode = document.getElementById("conversionMode");
+const outcomes = ["1", "N", "2"];
+
+function coverage21(doubleOutcome) {
+  return ISSUES.flatMap(([first, second]) =>
+    first === doubleOutcome ? [[first, second]] : outcomes.map(third => [first, second, third])
+  );
+}
+
+function ticketPrices(matches, issue, books) {
+  return books.map(book => {
+    const prices = issue.map((outcome, index) => Number(matches[index].books[book][outcome]));
+    return prices.every(price => Number.isFinite(price) && price > 1)
+      ? Math.min(prices.reduce((product, price) => product * price, 1),
+        Number(prices.reduce((product, price) => product * price, 1).toFixed(2)))
+      : 0;
+  });
+}
+
+function plan21(matches, issues, funds, books) {
+  const prices = issues.map(issue => ticketPrices(matches, issue, books));
+  if (prices.some(row => row.every(price => price <= 1))) return null;
+  const target = books.map(book => Math.floor(funds[book] * 100 + 1e-8));
+  const totalBalance = target.reduce((sum, cents) => sum + cents, 0);
+  let best = null;
+
+  // Try several balances between taking the best price and spreading spend.
+  for (const spread of [0, 0.5, 1, 2, 4, 8]) {
+    const usage = target.map(() => 0);
+    const assigned = prices.map(row => {
+      let selected = -1;
+      let lowest = Infinity;
+      row.forEach((odd, index) => {
+        if (odd <= 1) return;
+        const cost = 1 / (odd - 1) / target[index];
+        const score = cost * (1 + spread * usage[index] / Math.max(...usage, cost));
+        if (score < lowest) {
+          selected = index;
+          lowest = score;
+        }
+      });
+      usage[selected] += 1 / (row[selected] - 1) / target[selected];
+      return selected;
+    });
+    const cashLimit = 1 / Math.max(...usage);
+    const spent = target.map(() => 0);
+    let cash = Infinity;
+    const rows = issues.map((issue, index) => {
+      const bookIndex = assigned[index];
+      const odd = prices[index][bookIndex];
+      const cents = Math.floor(cashLimit / (odd - 1));
+      spent[bookIndex] += cents;
+      cash = Math.min(cash, Math.floor(cents * (odd - 1) + 1e-8));
+      return {issue, book: books[bookIndex], odd, stake: cents / 100};
+    });
+    if (cash <= 0 || spent.some((cents, index) => cents > target[index])) continue;
+    const total = spent.reduce((sum, cents) => sum + cents, 0);
+    const minUtil = Math.min(...spent.map((cents, index) => cents / target[index]));
+    const candidate = {
+      matches, issues, rows, cash: cash / 100, totalFreebets: total / 100,
+      conversion: 100 * cash / total, minUtil, totalUtil: total / totalBalance,
+      tier: utilizationTier(minUtil),
+    };
+    if (isBetter(candidate, best)) best = candidate;
+  }
+  return best;
+}
+
+let current21;
+let expiry21;
+
+function show21(plan, funds, books) {
+  current21 = {plan, funds, books};
+  clearTimeout(expiry21);
+  const cutoff = Math.min(...plan.matches.map(match => Date.parse(match.time))) - MIN_TIME_BEFORE_KICKOFF_MS;
+  expiry21 = setTimeout(() => {
+    if (document.getElementById("edit21")) els.results.textContent = "Un des matchs commence bientôt. Relance la recherche.";
+  }, Math.max(0, cutoff - Date.now()));
+  const oddsFields = plan.matches.flatMap((match, index) => books.map(book =>
+    '<tr><td>' + escapeHtml(match.title) + '</td><td>' + BOOKS[book] + '</td>' +
+    outcomes.map(outcome => '<td>' + editableOdd(match.books[book][outcome], book, String(index), outcome) + '</td>').join("") + '</tr>'
+  )).join("");
+  els.results.innerHTML = `<article class="result"><div class="content">
+    <h2>Conversion en 21 paris</h2>
+    <p>${money(plan.cash)} de cash minimum · ${money(plan.totalFreebets)} de freebets utilisés · ${pct(plan.conversion)}</p>
+    <ul>${plan.matches.map(match => `<li>${escapeHtml(match.title)} · ${kickoff(match)}</li>`).join("")}</ul>
+    <p>18 triplés et 3 doublés couvrent les 27 scénarios. Recherche sur les 16 matchs les mieux cotés parmi les bookmakers sélectionnés.</p>
+    <div style="overflow:auto"><table><thead><tr><th>Pari</th><th>Book</th><th>Cote</th><th>Freebet</th></tr></thead>
+    <tbody>${plan.rows.map(row => `<tr><td>${row.issue.map((outcome, index) => escapeHtml(outcomeText(plan.matches[index], outcome))).join("<br>")}</td><td>${BOOKS[row.book]}</td><td>${row.odd.toFixed(2)}</td><td>${money(row.stake)}</td></tr>`).join("")}</tbody></table></div>
+    <form id="edit21" class="odds-check"><h3>Vérifier les cotes</h3>
+    <div style="overflow:auto"><table><thead><tr><th>Match</th><th>Book</th><th>1</th><th>N</th><th>2</th></tr></thead><tbody>${oddsFields}</tbody></table></div>
+    <button type="submit" class="odds-action odds-ok">Recalculer ces trois matchs</button><p id="feedback21" role="status"></p></form>
+    </div></article>`;
+}
+
+const calculate9 = calculate;
+calculate = async function () {
+  if (mode.value === "9") return calculate9();
+  clearTimeout(expiry21);
+  els.summary.classList.add("hidden");
+  els.progress.textContent = "";
+  const funds = balances();
+  const books = activeBooks(funds).filter(book => funds[book] >= 0.01);
+  if (!books.length || !scanIsFresh(dataset)) {
+    els.results.textContent = books.length ? "Un scan de moins de 24 heures est nécessaire." : "Ajoute un solde de freebets.";
+    return;
+  }
+  saveSettings();
+  const cutoff = Date.now() + MIN_TIME_BEFORE_KICKOFF_MS;
+  const score = match => Math.max(...books.map(book =>
+    1 / outcomes.reduce((sum, outcome) => sum + 1 / match.books[book][outcome], 0)
+  ));
+  const events = dataset.events.filter(match => Date.parse(match.time) > cutoff &&
+    books.every(book => outcomes.every(outcome => Number(match.books?.[book]?.[outcome]) > 1))
+  ).sort((a, b) => score(b) - score(a)).slice(0, 16);
+
+  els.button.disabled = true;
+  mode.disabled = true;
+  els.results.textContent = "";
+  let best = null;
+  try {
+    for (let i = 0; i < events.length - 2; i++) {
+      els.progress.textContent = `Vérification des trios · ${i + 1}/${events.length - 2}`;
+      await new Promise(resolve => setTimeout(resolve, 0));
+      for (let j = i + 1; j < events.length - 1; j++) {
+        for (let k = j + 1; k < events.length; k++) {
+          const trio = [events[i], events[j], events[k]];
+          for (const pivot of trio) {
+            const other = trio.filter(match => match !== pivot);
+            for (const matches of [[pivot, ...other], [pivot, other[1], other[0]]]) {
+              for (const outcome of outcomes) {
+                const plan = plan21(matches, coverage21(outcome), funds, books);
+                if (plan && isBetter(plan, best)) best = plan;
+              }
+            }
+          }
+        }
+      }
+    }
+    if (best && best.matches.every(match => Date.parse(match.time) > Date.now() + MIN_TIME_BEFORE_KICKOFF_MS)) {
+      show21(best, funds, books);
+    } else {
+      els.results.textContent = "Aucune conversion à 21 paris disponible. Vérifie les soldes ou relance le calcul.";
+    }
+  } finally {
+    els.progress.textContent = "";
+    els.button.disabled = false;
+    mode.disabled = false;
+  }
+};
+
+els.button.removeEventListener("click", calculate9);
+els.button.addEventListener("click", calculate);
+mode.addEventListener("change", () => {
+  els.results.textContent = "";
+  els.summary.classList.add("hidden");
+});
+
+els.results.addEventListener("submit", event => {
+  if (event.target.id !== "edit21") return;
+  event.preventDefault();
+  const {plan, funds, books} = current21;
+  const matches = structuredClone(plan.matches);
+  if (matches.some(match => Date.parse(match.time) <= Date.now() + MIN_TIME_BEFORE_KICKOFF_MS)) {
+    document.getElementById("feedback21").textContent = "Un des matchs commence dans cinq minutes ou moins.";
+    return;
+  }
+  for (const [key, value] of new FormData(event.target)) {
+    const [book, index, outcome] = key.split(":");
+    matches[Number(index)].books[book][outcome] = Number(value);
+  }
+  const updated = plan21(matches, plan.issues, funds, books);
+  if (updated) show21(updated, funds, books);
+  document.getElementById("feedback21").textContent = updated
+    ? "Mises recalculées avec les cotes saisies."
+    : "Les cotes saisies ne permettent pas de couvrir les 27 scénarios avec ces soldes.";
+});
