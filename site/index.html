@@ -30,6 +30,15 @@
         <label>Betclic (€)<input id="balanceBetclic" type="number" min="0" step="0.01" value="0" /></label>
         <label>Unibet (€)<input id="balanceUnibet" type="number" min="0" step="0.01" value="0" /></label>
       </div>
+      <div class="section-title" style="margin-top:1rem">
+        <label for="conversionMode">
+          Mode de conversion
+          <select id="conversionMode" style="display:block;margin-top:.35rem;padding:.65rem;font:inherit">
+            <option value="9">9 paris · 2 matchs</option>
+            <option value="21">21 paris · 3 matchs</option>
+          </select>
+        </label>
+      </div>
       <button id="calculateBtn" class="primary" type="button">Trouver la meilleure conversion</button>
       <p id="progress" class="muted"></p>
     </section>
@@ -43,6 +52,6 @@
     </footer>
   </main>
   <script src="app.js"></script>
-  <script src="odds-freshness.js?v=3"></script>
+  <script src="odds-freshness.js?v=4"></script>
 </body>
 </html>
