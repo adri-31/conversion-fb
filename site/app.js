@@ -4,7 +4,7 @@ const BOOKS = {
   unibet_fr: "Unibet",
 };
 const MAX_SCAN_AGE_MS = 24 * 60 * 60 * 1000;
-const MIN_TIME_BEFORE_KICKOFF_MS = 20 * 60 * 1000;
+const MIN_TIME_BEFORE_KICKOFF_MS = 5 * 60 * 1000;
 const ISSUES = ["1", "N", "2"].flatMap(a => ["1", "N", "2"].map(b => [a, b]));
 const els = {
   status: document.getElementById("dataStatus"),
@@ -317,6 +317,11 @@ async function calculate() {
       }
     }
     els.progress.textContent = `${checked} paire(s) calculée(s) exactement${checked < pairs.length ? ` · ${pairs.length - checked} éliminée(s) mathématiquement` : ""}.`;
+    const cutoff = Date.now() + MIN_TIME_BEFORE_KICKOFF_MS;
+    if (best && [best.m1, best.m2].some(match => Date.parse(match.time) <= cutoff)) {
+      els.results.innerHTML = `<div class="message">Un des matchs commence dans cinq minutes ou moins. Relance le calcul pour obtenir une autre combinaison.</div>`;
+      return;
+    }
     els.results.innerHTML = best ? resultHtml(best, bals) : `<div class="message">Aucune conversion exploitable trouvée.</div>`;
   } finally {
     els.button.disabled = false;
