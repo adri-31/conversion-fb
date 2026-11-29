@@ -146,9 +146,12 @@ function ticketPrices(matches, issue, books) {
   });
 }
 
-function plan21(matches, issues, funds, books) {
+function plan21(matches, issues, funds, books, minimumConversion = 0) {
   const prices = issues.map(issue => ticketPrices(matches, issue, books));
   if (prices.some(row => row.every(price => price <= 1))) return null;
+  const idealWeight = prices.reduce((sum, row) => sum + 1 / (Math.max(...row) - 1), 0);
+  if (!Number.isFinite(idealWeight) || idealWeight <= 0 ||
+      100 / idealWeight < minimumConversion - 1e-9) return null;
   const target = books.map(book => Math.floor(funds[book] * 100 + 1e-8));
   const totalBalance = target.reduce((sum, cents) => sum + cents, 0);
   let best = null;
@@ -215,7 +218,7 @@ function show21(plan, funds, books) {
     <h2>Conversion en 21 paris</h2>
     <p>${money(plan.cash)} de cash minimum · ${money(plan.totalFreebets)} de freebets utilisés · ${pct(plan.conversion)}</p>
     <ul>${plan.matches.map(match => `<li>${escapeHtml(match.title)} · ${kickoff(match)}</li>`).join("")}</ul>
-    <p>18 triplés et 3 doublés couvrent les 27 scénarios. Recherche sur une présélection de 24 matchs maximum, selon la marge et l’équilibre des cotes.</p>
+    <p>18 triplés et 3 doublés couvrent les 27 scénarios. La recherche examine tous les trios de matchs éligibles et écarte les couvertures dont le taux maximal est trop faible.</p>
     <div style="overflow:auto"><table><thead><tr><th>Pari</th><th>Book</th><th>Cote</th><th>Freebet</th></tr></thead>
     <tbody>${plan.rows.map(row => `<tr><td>${row.issue.map((outcome, index) => escapeHtml(outcomeText(plan.matches[index], outcome))).join("<br>")}</td><td>${BOOKS[row.book]}</td><td>${row.odd.toFixed(2)}</td><td>${money(row.stake)}</td></tr>`).join("")}</tbody></table></div>
     <form id="edit21" class="odds-check"><h3>Vérifier les cotes</h3>
@@ -238,40 +241,107 @@ calculate = async function () {
   }
   saveSettings();
   const cutoff = Date.now() + MIN_TIME_BEFORE_KICKOFF_MS;
+  const events = dataset.events.filter(match => Date.parse(match.time) > cutoff &&
+    books.every(book => outcomes.every(outcome => Number(match.books?.[book]?.[outcome]) > 1))
+  );
   const score = match => Math.max(...books.map(book =>
     1 / outcomes.reduce((sum, outcome) => sum + 1 / match.books[book][outcome], 0)
   ));
-  const eligible = dataset.events.filter(match => Date.parse(match.time) > cutoff &&
-    books.every(book => outcomes.every(outcome => Number(match.books?.[book]?.[outcome]) > 1))
-  );
-  const byMargin = [...eligible].sort((a, b) => score(b) - score(a));
+  const byMargin = [...events].sort((a, b) => score(b) - score(a));
   const balanceScore = match => Math.max(...books.map(book => {
     const prices = outcomes.map(outcome => Number(match.books[book][outcome]));
     return 1 / (prices.reduce((sum, odd) => sum + 1 / odd, 0)
       * Math.pow(Math.max(...prices) / Math.min(...prices), 0.15));
   }));
-  const byBalance = [...eligible].sort((a, b) => balanceScore(b) - balanceScore(a));
-  const events = [...new Set([...byMargin.slice(0, 16), ...byBalance.slice(0, 16)])].slice(0, 24);
+  const byBalance = [...events].sort((a, b) => balanceScore(b) - balanceScore(a));
+  const seed = [...new Set([...byMargin.slice(0, 16), ...byBalance.slice(0, 16)])].slice(0, 24);
+
+  const optimisticOdds = match => outcomes.map(outcome =>
+    Math.max(...books.map(book => Number(match.books[book][outcome])))
+  );
+  const ranked = events.map(match => {
+    const odds = optimisticOdds(match);
+    return {match, odds, margin: odds.reduce((sum, odd) => sum + 1 / odd, 0)};
+  }).sort((a, b) => a.margin - b.margin);
+  const pairTotals = ranked.map((first, i) => ranked.map((second, j) =>
+    i === j ? null : first.odds.map(odd =>
+      second.odds.reduce((sum, other) => sum + 1 / (odd * other - 1), 0)
+    )
+  ));
+  const tripleSlices = new Float64Array(9);
 
   els.button.disabled = true;
   mode.disabled = true;
   els.results.textContent = "";
   let best = null;
   try {
-    for (let i = 0; i < events.length - 2; i++) {
-      els.progress.textContent = `Vérification des trios · ${i + 1}/${events.length - 2}`;
+    for (let i = 0; i < seed.length - 2; i++) {
+      els.progress.textContent = "Calcul d’une première référence…";
       await new Promise(resolve => setTimeout(resolve, 0));
-      for (let j = i + 1; j < events.length - 1; j++) {
-        for (let k = j + 1; k < events.length; k++) {
-          const trio = [events[i], events[j], events[k]];
+      for (let j = i + 1; j < seed.length - 1; j++) {
+        for (let k = j + 1; k < seed.length; k++) {
+          const trio = [seed[i], seed[j], seed[k]];
           for (const pivot of trio) {
-            const other = trio.filter(match => match !== pivot);
-            for (const matches of [[pivot, ...other], [pivot, other[1], other[0]]]) {
+            const [a, b] = trio.filter(match => match !== pivot);
+            for (const matches of [[pivot, a, b], [pivot, b, a]]) {
               for (const outcome of outcomes) {
-                const plan = plan21(matches, coverage21(outcome), funds, books);
+                const candidate = plan21(matches, coverage21(outcome), funds, books,
+                  best?.tier === 3 ? best.conversion : 0);
+                if (candidate && isBetter(candidate, best)) best = candidate;
+              }
+            }
+          }
+        }
+      }
+    }
+    const n = ranked.length;
+    const totalTrios = n * (n - 1) * (n - 2) / 6;
+    let checked = 0;
+    let planned = 0;
+    for (let i = 0; i < n - 2; i++) {
+      const first = ranked[i];
+      for (let j = i + 1; j < n - 1; j++) {
+        const second = ranked[j];
+        const products = first.odds.flatMap(a => second.odds.map(b => a * b));
+        for (let k = j + 1; k < n; k++) {
+          const third = ranked[k];
+          const trio = [first.match, second.match, third.match];
+          const indices = [i, j, k];
+          let total = 0;
+          tripleSlices.fill(0);
+          for (let a = 0; a < 3; a++) {
+            for (let b = 0; b < 3; b++) {
+              const product = products[a * 3 + b];
+              for (let c = 0; c < 3; c++) {
+                const weight = 1 / (product * third.odds[c] - 1);
+                total += weight;
+                tripleSlices[a] += weight;
+                tripleSlices[3 + b] += weight;
+                tripleSlices[6 + c] += weight;
+              }
+            }
+          }
+          for (let pivot = 0; pivot < 3; pivot++) {
+            for (let secondMatch = 0; secondMatch < 3; secondMatch++) {
+              if (secondMatch === pivot) continue;
+              const doubles = pairTotals[indices[pivot]][indices[secondMatch]];
+              for (let issue = 0; issue < 3; issue++) {
+                // Best odds independently for each leg give an upper bound,
+                // even when no single bookmaker offers all those prices.
+                const upper = 100 / (total - tripleSlices[3 * pivot + issue] + doubles[issue]);
+                if (best?.tier === 3 && upper < best.conversion - 1e-9) continue;
+                const matches = [trio[pivot], trio[secondMatch], trio[3 - pivot - secondMatch]];
+                const plan = plan21(matches, coverage21(outcomes[issue]), funds, books,
+                  best?.tier === 3 ? best.conversion : 0);
+                planned++;
                 if (plan && isBetter(plan, best)) best = plan;
               }
             }
+          }
+          checked++;
+          if (checked % 1024 === 0 || checked === totalTrios) {
+            els.progress.textContent = `${checked.toLocaleString("fr-FR")} / ${totalTrios.toLocaleString("fr-FR")} trios examinés · ${planned.toLocaleString("fr-FR")} couvertures examinées en détail`;
+            await new Promise(resolve => setTimeout(resolve, 0));
           }
         }
       }
@@ -282,7 +352,6 @@ calculate = async function () {
       els.results.textContent = "Aucune conversion à 21 paris disponible. Vérifie les soldes ou relance le calcul.";
     }
   } finally {
-    els.progress.textContent = "";
     els.button.disabled = false;
     mode.disabled = false;
   }
