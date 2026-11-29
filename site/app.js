@@ -3,6 +3,8 @@ const BOOKS = {
   betclic_fr: "Betclic",
   unibet_fr: "Unibet",
 };
+const MAX_SCAN_AGE_MS = 24 * 60 * 60 * 1000;
+const MIN_TIME_BEFORE_KICKOFF_MS = 20 * 60 * 1000;
 const ISSUES = ["1", "N", "2"].flatMap(a => ["1", "N", "2"].map(b => [a, b]));
 const els = {
   status: document.getElementById("dataStatus"),
@@ -163,6 +165,7 @@ function optimizePair(m1, m2, bals, books, precomputed = null) {
   if (!best) return null;
   const spend = Object.fromEntries(Object.keys(BOOKS).map(b => [b, 0]));
   const rows = [];
+  let minimumPayoutCents = Infinity;
   const assignmentData = assignmentsFor(n).data;
   const base = best.code * 9;
   const updates = [];
@@ -170,8 +173,13 @@ function optimizePair(m1, m2, bals, books, precomputed = null) {
     const bi = assignmentData[base + j];
     const book = books[bi];
     const odd = combined[j * n + bi];
-    const stake = best.cash / (odd - 1);
-    spend[book] += stake;
+    const stakeCents = Math.floor(100 * best.cash / (odd - 1));
+    if (stakeCents <= 0) return null;
+    const stake = stakeCents / 100;
+    const displayedOdd = Number(odd.toFixed(2));
+    const payoutCents = Math.floor(stakeCents * (Math.min(odd, displayedOdd) - 1) + 1e-9);
+    minimumPayoutCents = Math.min(minimumPayoutCents, payoutCents);
+    spend[book] += stakeCents;
     const u1 = m1.book_updates?.[book];
     const u2 = m2.book_updates?.[book];
     if (u1) updates.push(u1);
@@ -182,12 +190,29 @@ function optimizePair(m1, m2, bals, books, precomputed = null) {
     .map(x => new Date(x))
     .filter(x => !Number.isNaN(x.valueOf()))
     .sort((a, b) => a - b)[0] || null;
-  return {...best, m1, m2, spend, rows, oldestUpdate};
+  const totalFreebets = Object.values(spend).reduce((sum, cents) => sum + cents, 0) / 100;
+  for (const book of books) spend[book] /= 100;
+  const cash = minimumPayoutCents / 100;
+  const minUtil = Math.min(...books.map(book => spend[book] / bals[book]));
+  return {
+    ...best, m1, m2, spend, rows, oldestUpdate, cash, totalFreebets, minUtil,
+    conversion: 100 * cash / totalFreebets,
+    totalUtil: totalFreebets / totalBalance,
+    tier: utilizationTier(minUtil),
+  };
+}
+
+function scanIsFresh(scan, now = Date.now()) {
+  const age = now - Date.parse(scan?.generated_at);
+  return !scan?.error && age >= 0 && age <= MAX_SCAN_AGE_MS;
 }
 
 function buildPairs(events, bals) {
   const books = activeBooks(bals);
-  const validEvents = events.filter(e => books.every(b => e.books?.[b]));
+  const earliestKickoff = Date.now() + MIN_TIME_BEFORE_KICKOFF_MS;
+  const validEvents = events.filter(event =>
+    Date.parse(event.time) > earliestKickoff && books.every(book => event.books?.[book])
+  );
   const pairs = [];
   for (let i = 0; i < validEvents.length; i++) {
     for (let j = i + 1; j < validEvents.length; j++) {
@@ -254,6 +279,12 @@ function resultHtml(r, bals) {
 
 async function calculate() {
   if (!dataset || !Array.isArray(dataset.events)) return;
+  els.summary.classList.add("hidden");
+  els.progress.textContent = "";
+  if (!scanIsFresh(dataset)) {
+    els.results.innerHTML = `<div class="message">Le dernier scan a plus de 24 heures ou a échoué. Un nouveau scan est nécessaire pour calculer une conversion.</div>`;
+    return;
+  }
   saveSettings();
   const bals = balances();
   const books = activeBooks(bals);
@@ -265,7 +296,7 @@ async function calculate() {
   const {pairs, validEvents} = buildPairs(dataset.events, bals);
   renderSummary(dataset.events.length, validEvents.length, pairs.length);
   if (!pairs.length) {
-    els.results.innerHTML = `<div class="message">Aucune paire de matchs n'a les cotes nécessaires sur tous les bookmakers où tu as un solde.</div>`;
+    els.results.innerHTML = `<div class="message">Aucune paire de matchs à venir avec les cotes nécessaires sur tous les bookmakers où tu as un solde.</div>`;
     return;
   }
 
@@ -308,9 +339,9 @@ async function boot() {
       els.status.className = "status warn";
       els.status.textContent = `Cotes indisponibles · ${dataset.error}`;
     } else {
-      els.status.className = dataset.complete_scan === false ? "status warn" : "status ok";
+      els.status.className = !scanIsFresh(dataset) || dataset.complete_scan === false ? "status warn" : "status ok";
       const scan = dataset.sports_available ? ` · ${dataset.sports_scanned}/${dataset.sports_available} compétitions` : "";
-      els.status.textContent = `Scan ${dateText}${scan}${remaining != null ? ` · quota ${remaining}` : ""}`;
+      els.status.textContent = `${scanIsFresh(dataset) ? "Scan" : "Cotes périmées · scan du"} ${dateText}${scan}${remaining != null ? ` · quota ${remaining}` : ""}`;
     }
   } catch (err) {
     els.status.className = "status warn";
