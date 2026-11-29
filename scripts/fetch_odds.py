@@ -9,7 +9,7 @@ from urllib.request import Request, urlopen
 BOOKS = ("winamax_fr", "betclic_fr", "unibet_fr")
 OUT = Path(__file__).resolve().parents[1] / "site" / "data" / "odds.json"
 API_KEY = os.environ.get("THE_ODDS_API_KEY", "").strip()
-MIN_START_DELAY = timedelta(minutes=20)
+MIN_START_DELAY = timedelta(minutes=5)
 QUOTA_RESERVE = 10
 
 
