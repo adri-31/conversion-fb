@@ -136,9 +136,13 @@ function coverage21(doubleOutcome) {
   );
 }
 
+function hasOdds21(match, book) {
+  return outcomes.every(outcome => Number(match.books?.[book]?.[outcome]) > 1);
+}
+
 function ticketPrices(matches, issue, books) {
   return books.map(book => {
-    const prices = issue.map((outcome, index) => Number(matches[index].books[book][outcome]));
+    const prices = issue.map((outcome, index) => Number(matches[index].books?.[book]?.[outcome]));
     return prices.every(price => Number.isFinite(price) && price > 1)
       ? Math.min(prices.reduce((product, price) => product * price, 1),
         Number(prices.reduce((product, price) => product * price, 1).toFixed(2)))
@@ -210,7 +214,7 @@ function show21(plan, funds, books) {
   expiry21 = setTimeout(() => {
     if (document.getElementById("edit21")) els.results.textContent = "Un des matchs commence bientôt. Relance la recherche.";
   }, Math.max(0, cutoff - Date.now()));
-  const oddsFields = plan.matches.flatMap((match, index) => books.map(book =>
+  const oddsFields = plan.matches.flatMap((match, index) => books.filter(book => hasOdds21(match, book)).map(book =>
     '<tr><td>' + escapeHtml(match.title) + '</td><td>' + BOOKS[book] + '</td>' +
     outcomes.map(outcome => '<td>' + editableOdd(match.books[book][outcome], book, String(index), outcome) + '</td>').join("") + '</tr>'
   )).join("");
@@ -242,13 +246,13 @@ calculate = async function () {
   saveSettings();
   const cutoff = Date.now() + MIN_TIME_BEFORE_KICKOFF_MS;
   const events = dataset.events.filter(match => Date.parse(match.time) > cutoff &&
-    books.every(book => outcomes.every(outcome => Number(match.books?.[book]?.[outcome]) > 1))
+    books.some(book => hasOdds21(match, book))
   );
-  const score = match => Math.max(...books.map(book =>
+  const score = match => Math.max(...books.filter(book => hasOdds21(match, book)).map(book =>
     1 / outcomes.reduce((sum, outcome) => sum + 1 / match.books[book][outcome], 0)
   ));
   const byMargin = [...events].sort((a, b) => score(b) - score(a));
-  const balanceScore = match => Math.max(...books.map(book => {
+  const balanceScore = match => Math.max(...books.filter(book => hasOdds21(match, book)).map(book => {
     const prices = outcomes.map(outcome => Number(match.books[book][outcome]));
     return 1 / (prices.reduce((sum, odd) => sum + 1 / odd, 0)
       * Math.pow(Math.max(...prices) / Math.min(...prices), 0.15));
@@ -257,11 +261,12 @@ calculate = async function () {
   const seed = [...new Set([...byMargin.slice(0, 16), ...byBalance.slice(0, 16)])].slice(0, 24);
 
   const optimisticOdds = match => outcomes.map(outcome =>
-    Math.max(...books.map(book => Number(match.books[book][outcome])))
+    Math.max(...books.filter(book => hasOdds21(match, book)).map(book => Number(match.books[book][outcome])))
   );
   const ranked = events.map(match => {
     const odds = optimisticOdds(match);
-    return {match, odds, margin: odds.reduce((sum, odd) => sum + 1 / odd, 0)};
+    const bookMask = books.reduce((mask, book, i) => mask | (hasOdds21(match, book) ? 1 << i : 0), 0);
+    return {match, odds, bookMask, margin: odds.reduce((sum, odd) => sum + 1 / odd, 0)};
   }).sort((a, b) => a.margin - b.margin);
   const pairTotals = ranked.map((first, i) => ranked.map((second, j) =>
     i === j ? null : first.odds.map(odd =>
@@ -307,34 +312,36 @@ calculate = async function () {
           const third = ranked[k];
           const trio = [first.match, second.match, third.match];
           const indices = [i, j, k];
-          let total = 0;
-          tripleSlices.fill(0);
-          for (let a = 0; a < 3; a++) {
-            for (let b = 0; b < 3; b++) {
-              const product = products[a * 3 + b];
-              for (let c = 0; c < 3; c++) {
-                const weight = 1 / (product * third.odds[c] - 1);
-                total += weight;
-                tripleSlices[a] += weight;
-                tripleSlices[3 + b] += weight;
-                tripleSlices[6 + c] += weight;
+          if (first.bookMask & second.bookMask & third.bookMask) {
+            let total = 0;
+            tripleSlices.fill(0);
+            for (let a = 0; a < 3; a++) {
+              for (let b = 0; b < 3; b++) {
+                const product = products[a * 3 + b];
+                for (let c = 0; c < 3; c++) {
+                  const weight = 1 / (product * third.odds[c] - 1);
+                  total += weight;
+                  tripleSlices[a] += weight;
+                  tripleSlices[3 + b] += weight;
+                  tripleSlices[6 + c] += weight;
+                }
               }
             }
-          }
-          for (let pivot = 0; pivot < 3; pivot++) {
-            for (let secondMatch = 0; secondMatch < 3; secondMatch++) {
-              if (secondMatch === pivot) continue;
-              const doubles = pairTotals[indices[pivot]][indices[secondMatch]];
-              for (let issue = 0; issue < 3; issue++) {
-                // Best odds independently for each leg give an upper bound,
-                // even when no single bookmaker offers all those prices.
-                const upper = 100 / (total - tripleSlices[3 * pivot + issue] + doubles[issue]);
-                if (best?.tier === 3 && upper < best.conversion - 1e-9) continue;
-                const matches = [trio[pivot], trio[secondMatch], trio[3 - pivot - secondMatch]];
-                const plan = plan21(matches, coverage21(outcomes[issue]), funds, books,
-                  best?.tier === 3 ? best.conversion : 0);
-                planned++;
-                if (plan && isBetter(plan, best)) best = plan;
+            for (let pivot = 0; pivot < 3; pivot++) {
+              for (let secondMatch = 0; secondMatch < 3; secondMatch++) {
+                if (secondMatch === pivot) continue;
+                const doubles = pairTotals[indices[pivot]][indices[secondMatch]];
+                for (let issue = 0; issue < 3; issue++) {
+                  // Best odds independently for each leg give an upper bound,
+                  // even when no single bookmaker offers all those prices.
+                  const upper = 100 / (total - tripleSlices[3 * pivot + issue] + doubles[issue]);
+                  if (best?.tier === 3 && upper < best.conversion - 1e-9) continue;
+                  const matches = [trio[pivot], trio[secondMatch], trio[3 - pivot - secondMatch]];
+                  const plan = plan21(matches, coverage21(outcomes[issue]), funds, books,
+                    best?.tier === 3 ? best.conversion : 0);
+                  planned++;
+                  if (plan && isBetter(plan, best)) best = plan;
+                }
               }
             }
           }
