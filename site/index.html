@@ -26,9 +26,9 @@
         </div>
       </div>
       <div class="grid three">
-        <label>Winamax (€)<input id="balanceWinamax" type="number" min="0" step="1" value="135" /></label>
-        <label>Betclic (€)<input id="balanceBetclic" type="number" min="0" step="1" value="55" /></label>
-        <label>Unibet (€)<input id="balanceUnibet" type="number" min="0" step="1" value="0" /></label>
+        <label>Winamax (€)<input id="balanceWinamax" type="number" min="0" step="0.01" value="0" /></label>
+        <label>Betclic (€)<input id="balanceBetclic" type="number" min="0" step="0.01" value="0" /></label>
+        <label>Unibet (€)<input id="balanceUnibet" type="number" min="0" step="0.01" value="0" /></label>
       </div>
       <button id="calculateBtn" class="primary" type="button">Trouver la meilleure conversion</button>
       <p id="progress" class="muted"></p>
@@ -39,10 +39,10 @@
 
     <footer>
       <p>Freebet : la mise n'est pas rendue. Le taux affiché correspond au cash garanti divisé par les freebets utilisés.</p>
-      <p>Vérifie toi-même les cotes proposées sur les bookmakers. Si elles diffèrent, clique « Cotes différentes » : après le nouveau scan, le moteur recalculera toute la meilleure combinaison.</p>
+      <p>Vérifie les cotes et les conditions de tes freebets avant de saisir les mises. Tu peux corriger les cotes directement dans le résultat.</p>
     </footer>
   </main>
   <script src="app.js"></script>
-  <script src="odds-freshness.js"></script>
+  <script src="odds-freshness.js?v=2"></script>
 </body>
 </html>
