@@ -1,24 +1,20 @@
-const ACTIONS_URL = "https://github.com/adri-31/conversion-fb/actions/workflows/site.yml";
-const MANUAL_POLL_MS = 10000;
-const MANUAL_POLL_TIMEOUT_MS = 10 * 60 * 1000;
-let manualLastBest = null;
-let manualPollTimer = null;
-let manualPollBusy = false;
+let expiryTimer;
+let lastPlan;
+let lastBalances;
 
-function manualPairKey(r) {
-  if (!r) return "";
-  return [r.m1?.id || r.m1?.title, r.m2?.id || r.m2?.title].sort().join("|");
+function kickoff(match) {
+  return new Date(match.time).toLocaleString("fr-FR", {dateStyle: "short", timeStyle: "short"});
 }
 
-function manualMessage(text, cls = "warn") {
-  const el = document.getElementById("oddsCheckMessage");
-  if (!el) return;
-  el.className = `odds-check-message status ${cls}`;
-  el.innerHTML = text;
+function editableOdd(odd, book, match, outcome) {
+  const label = `${BOOKS[book]} ${match} ${outcome}`;
+  return `<input type="number" inputmode="decimal" min="1.01" step="0.01" required
+    aria-label="${label}" name="${book}:${match}:${outcome}" value="${Number(odd).toFixed(2)}"
+    style="width:5.5rem;padding:.4rem">`;
 }
 
 function manualOddsVerificationTable(r) {
-  const usedBooks = [...new Set(r.rows.map(row => row.book))];
+  const usedBooks = Object.keys(r.spend).filter(book => r.spend[book] > 0);
   const rows = [];
   for (const book of usedBooks) {
     for (const [label, match] of [["Match 1", r.m1], ["Match 2", r.m2]]) {
@@ -26,9 +22,9 @@ function manualOddsVerificationTable(r) {
       rows.push(`<tr>
         <td><strong>${BOOKS[book]}</strong></td>
         <td>${label} · ${escapeHtml(match.title)}</td>
-        <td class="odd">${Number(odds["1"]).toFixed(2)}</td>
-        <td class="odd">${Number(odds["N"]).toFixed(2)}</td>
-        <td class="odd">${Number(odds["2"]).toFixed(2)}</td>
+        <td class="odd">${editableOdd(odds["1"], book, label, "1")}</td>
+        <td class="odd">${editableOdd(odds["N"], book, label, "N")}</td>
+        <td class="odd">${editableOdd(odds["2"], book, label, "2")}</td>
       </tr>`);
     }
   }
@@ -39,7 +35,14 @@ function manualOddsVerificationTable(r) {
 }
 
 function resultHtml(r, bals) {
-  manualLastBest = r;
+  lastPlan = r;
+  lastBalances = bals;
+  clearTimeout(expiryTimer);
+  const expires = Math.min(Date.parse(r.m1.time), Date.parse(r.m2.time)) - MIN_TIME_BEFORE_KICKOFF_MS;
+  expiryTimer = setTimeout(() => {
+    if (lastPlan !== r || !document.getElementById("updateOdds")) return;
+    els.results.textContent = "Un des matchs commence bientôt. Relance la recherche pour trouver une autre combinaison.";
+  }, Math.max(0, expires - Date.now()));
   const bookRows = activeBooks(bals).map(b => {
     const left = Math.max(0, bals[b] - r.spend[b]);
     return `<div class="book"><strong>${BOOKS[b]}</strong>${money(r.spend[b])} / ${money(bals[b])}<br><span>reste ${money(left)}</span></div>`;
@@ -67,6 +70,7 @@ function resultHtml(r, bals) {
     <div class="content">
       <div class="rank">MEILLEURE CONVERSION</div>
       <h2>${escapeHtml(r.m1.title)}<br>${escapeHtml(r.m2.title)}</h2>
+      <p class="muted">Coups d’envoi · ${kickoff(r.m1)} et ${kickoff(r.m2)}</p>
       <div class="result-metrics">
         <div class="metric"><small>Cash garanti</small><strong>${money(r.cash)}</strong></div>
         <div class="metric"><small>Freebets utilisés</small><strong>${money(r.totalFreebets)}</strong></div>
@@ -75,9 +79,13 @@ function resultHtml(r, bals) {
       <p>${useText}</p>
       <h3>Répartition</h3><div class="book-spend">${bookRows}</div>
 
-      <h3>Cotes à vérifier sur les bookmakers</h3>
-      <p class="muted">Compare ces cotes avec celles affichées maintenant sur Winamax, Betclic et/ou Unibet. C'est toi qui décides si elles correspondent.</p>
-      ${manualOddsVerificationTable(r)}
+      <form id="updateOdds" class="odds-check">
+        <h3>Vérifier les cotes</h3>
+        <p>Modifie les cotes qui ont changé pour recalculer les mises sur ces deux matchs.</p>
+        ${manualOddsVerificationTable(r)}
+        <button type="submit" class="odds-action odds-ok">Recalculer ces deux matchs</button>
+        <p id="oddsEditFeedback" role="status"></p>
+      </form>
 
       <h3>9 paris à placer</h3>
       <div style="overflow:auto"><table>
@@ -85,90 +93,33 @@ function resultHtml(r, bals) {
         <tbody>${rows}</tbody>
       </table></div>
 
-      <div class="odds-check">
-        <strong>Les cotes correspondent-elles à celles des bookmakers ?</strong>
-        <p>Si une seule cote importante a changé, demande une mise à jour : le moteur rescannera puis vérifiera à nouveau toute la liste des matchs.</p>
-        <div class="odds-check-actions">
-          <button type="button" class="odds-action odds-ok" data-odds-action="ok">Cotes OK</button>
-          <button type="button" class="odds-action odds-ko" data-odds-action="ko">Cotes différentes</button>
-        </div>
-        <div id="oddsCheckMessage"></div>
-      </div>
     </div>
   </article>`;
 }
 
-function manualComparison(previous, current) {
-  if (!current) return "Nouveau scan terminé, mais aucune conversion exploitable n'a été trouvée.";
-  if (!previous) {
-    return `Nouveau scan terminé. Meilleure conversion recalculée : <strong>${pct(current.conversion)}</strong>. Vérifie les nouvelles cotes affichées.`;
-  }
-  const same = manualPairKey(previous) === manualPairKey(current);
-  if (same) {
-    return `Nouveau scan terminé : <strong>les mêmes deux matchs restent les meilleurs</strong>. Taux ${pct(previous.conversion)} → <strong>${pct(current.conversion)}</strong>. Vérifie maintenant les nouvelles cotes affichées.`;
-  }
-  return `Nouveau scan terminé : <strong>la meilleure combinaison a changé</strong>.<br>Nouvelle paire : ${escapeHtml(current.m1.title)} + ${escapeHtml(current.m2.title)} · <strong>${pct(current.conversion)}</strong>. Vérifie ces nouvelles cotes.`;
-}
 
-function stopManualPolling() {
-  if (manualPollTimer) clearInterval(manualPollTimer);
-  manualPollTimer = null;
-  manualPollBusy = false;
-}
-
-function startManualPolling(previousGeneratedAt, previousBest) {
-  stopManualPolling();
-  const startedAt = Date.now();
-
-  const poll = async () => {
-    if (manualPollBusy) return;
-    manualPollBusy = true;
-    try {
-      if (Date.now() - startedAt > MANUAL_POLL_TIMEOUT_MS) {
-        stopManualPolling();
-        manualMessage(`Aucun nouveau scan détecté après 10 minutes. <a href="${ACTIONS_URL}" target="_blank" rel="noopener">Ouvre GitHub Actions</a>, lance <strong>Run workflow</strong>, puis reviens ici.`, "warn");
-        return;
-      }
-
-      const res = await fetch(`data/odds.json?manual=${Date.now()}`, {cache: "no-store"});
-      if (!res.ok) return;
-      const next = await res.json();
-      const oldTs = previousGeneratedAt ? new Date(previousGeneratedAt).getTime() : 0;
-      const newTs = next.generated_at ? new Date(next.generated_at).getTime() : 0;
-      if (!newTs || newTs <= oldTs) return;
-
-      stopManualPolling();
-      dataset = next;
-      manualMessage("Nouvelles cotes reçues. Recalcul de la meilleure conversion sur tous les matchs…", "warn");
-      await boot();
-      await calculate();
-      const currentBest = manualLastBest;
-      manualMessage(manualComparison(previousBest, currentBest), "ok");
-    } catch (_) {
-      // La prochaine tentative reprendra automatiquement.
-    } finally {
-      manualPollBusy = false;
-    }
-  };
-
-  manualPollTimer = setInterval(poll, MANUAL_POLL_MS);
-  poll();
-}
-
-els.results.addEventListener("click", event => {
-  const button = event.target.closest("[data-odds-action]");
-  if (!button) return;
-
-  if (button.dataset.oddsAction === "ok") {
-    stopManualPolling();
-    const time = new Date().toLocaleTimeString("fr-FR", {hour: "2-digit", minute: "2-digit"});
-    manualMessage(`<strong>Cotes validées par toi à ${time}.</strong> Tu peux utiliser cette combinaison tant que les cotes que tu vois ne baissent pas.`, "ok");
+els.results.addEventListener("submit", event => {
+  if (event.target.id !== "updateOdds") return;
+  event.preventDefault();
+  const form = event.target;
+  const feedback = form.querySelector("#oddsEditFeedback");
+  const books = activeBooks(lastBalances);
+  const matches = structuredClone([lastPlan.m1, lastPlan.m2]);
+  const cutoff = Date.now() + MIN_TIME_BEFORE_KICKOFF_MS;
+  if (matches.some(match => Date.parse(match.time) <= cutoff)) {
+    feedback.textContent = "Un des matchs commence dans cinq minutes ou moins. Relance la recherche.";
     return;
   }
-
-  const previousBest = manualLastBest;
-  const previousGeneratedAt = dataset?.generated_at || null;
-  manualMessage(`J'ouvre GitHub Actions. Dans le nouvel onglet : <strong>Run workflow → Run workflow</strong>. Laisse cette page ouverte : dès que le nouveau scan est publié, elle recalculera automatiquement la meilleure paire.`, "warn");
-  window.open(ACTIONS_URL, "_blank", "noopener");
-  startManualPolling(previousGeneratedAt, previousBest);
+  for (const [key, value] of new FormData(form)) {
+    const [book, label, outcome] = key.split(":");
+    const match = matches[label === "Match 1" ? 0 : 1];
+    match.books[book][outcome] = Number(value);
+  }
+  const updated = optimizePair(matches[0], matches[1], lastBalances, books);
+  if (!updated) {
+    feedback.textContent = "Les cotes saisies ne permettent pas de couvrir les neuf issues avec ces soldes.";
+    return;
+  }
+  els.results.innerHTML = resultHtml(updated, lastBalances);
+  document.getElementById("oddsEditFeedback").textContent = "Mises recalculées avec les cotes saisies.";
 });
