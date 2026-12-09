@@ -1,6 +1,7 @@
 import calendar
 import json
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -29,7 +30,8 @@ def parse_iso(value):
     if not value:
         return None
     try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return parsed if parsed.tzinfo is not None else None
     except ValueError:
         return None
 
@@ -54,7 +56,13 @@ def request_json(url, label):
 
 def active_soccer_sports():
     params = urlencode({"apiKey": API_KEY, "all": "false"})
-    body, quota, error = request_json(f"https://api.the-odds-api.com/v4/sports/?{params}", "sports")
+    url = f"https://api.the-odds-api.com/v4/sports/?{params}"
+    body, quota, error = request_json(url, "sports")
+    # The sports catalogue endpoint does not consume odds credits.
+    # Retry only temporary transport/server failures, never auth or rate limits.
+    if error and any(token in error for token in ("URLError", "TimeoutError", "API 500", "API 502", "API 503", "API 504")):
+        time.sleep(2)
+        body, quota, error = request_json(url, "sports")
     if error or not isinstance(body, list):
         return [], quota, error or "sports: réponse invalide"
 
@@ -98,7 +106,9 @@ def normalize_event(event, label, now):
                         "N": float(outcomes["Draw"]),
                         "2": float(outcomes[away]),
                     }
-                    book_updates[key] = market.get("last_update") or bookmaker.get("last_update")
+                    raw_update = market.get("last_update") or bookmaker.get("last_update")
+                    stamp = parse_iso(raw_update)
+                    book_updates[key] = stamp.isoformat() if stamp and stamp <= now else None
                 except (TypeError, ValueError):
                     pass
                 break
