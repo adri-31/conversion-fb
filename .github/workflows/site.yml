@@ -53,6 +53,8 @@ jobs:
         run: |
           python -m py_compile scripts/fetch_odds.py
           python -m unittest discover -s scripts -p 'test_fetch_odds.py'
+          node --check site/app.js
+          node --check site/odds-freshness.js
 
       - name: Fetch football odds within monthly quota
         env:
