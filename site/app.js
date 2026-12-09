@@ -346,7 +346,11 @@ async function boot() {
     } else {
       els.status.className = !scanIsFresh(dataset) || dataset.complete_scan === false ? "status warn" : "status ok";
       const scan = dataset.sports_available ? ` · ${dataset.sports_scanned}/${dataset.sports_available} compétitions` : "";
-      els.status.textContent = `${scanIsFresh(dataset) ? "Scan" : "Cotes périmées · scan du"} ${dateText}${scan}${remaining != null ? ` · quota ${remaining}` : ""}`;
+      els.status.textContent = `${scanIsFresh(dataset) ? "Scan" : "Cotes périmées · scan du"} ${dateText}${scan}${remaining != null ? ` · quota ${remaining}` : ""}${dataset.scan_mode === "priority" ? " · scan ciblé" : ""}`;
+    }
+    if (dataset.next_scan_at) {
+      const next = new Date(dataset.next_scan_at);
+      if (!Number.isNaN(next.valueOf())) els.status.textContent += ` · prochain scan prévu : ${next.toLocaleString("fr-FR", {dateStyle:"short", timeStyle:"short"})}`;
     }
   } catch (err) {
     els.status.className = "status warn";
