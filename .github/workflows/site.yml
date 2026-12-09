@@ -6,6 +6,7 @@ on:
     paths:
       - "site/**"
       - "scripts/fetch_odds.py"
+      - "scripts/release_integrity.py"
       - "scripts/test_fetch_odds.py"
       - "scripts/check_conversion_alert.py"
       - ".github/alert-config.json"
@@ -66,6 +67,7 @@ jobs:
         run: |
           python -m py_compile scripts/fetch_odds.py
           python -m unittest discover -s scripts -p 'test_fetch_odds.py'
+          python -m unittest discover -s tests -p 'test_release_integrity.py'
           node --check site/app.js
           node --check site/odds-freshness.js
 
@@ -172,33 +174,25 @@ jobs:
               ], check=False)
           PY
 
-      - name: Record public deployment provenance
+      - name: Record and verify public release integrity
         run: |
-          python - <<'PY'
-          import hashlib
-          import json
-          import os
-          from datetime import datetime, timezone
-          from pathlib import Path
+          python scripts/release_integrity.py create
+          python scripts/release_integrity.py verify
 
-          path = Path('site/data/odds.json')
-          raw = path.read_bytes()
-          def reject_constant(value):
-              raise ValueError(f'Invalid JSON constant: {value}')
-          data = json.loads(raw, parse_constant=reject_constant)
-          if not isinstance(data, dict) or not isinstance(data.get('events'), list):
-              raise ValueError('Invalid publication schema')
-          manifest = {
-              'commit': os.environ['GITHUB_SHA'],
-              'run_id': os.environ['GITHUB_RUN_ID'],
-              'run_attempt': os.environ['GITHUB_RUN_ATTEMPT'],
-              'built_at': datetime.now(timezone.utc).isoformat(),
-              'data_sha256': hashlib.sha256(raw).hexdigest(),
-              'data_bytes': len(raw),
-              'event_count': len(data['events']),
-          }
-          path.with_name('build.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
-          PY
+      - name: Retain verified public release separately from cache
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        continue-on-error: true
+        with:
+          name: public-release-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 7
+          if-no-files-found: error
+          path: |
+            site/index.html
+            site/style.css
+            site/app.js
+            site/odds-freshness.js
+            site/data/odds.json
+            site/data/build.json
 
       - name: Configure Pages
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
