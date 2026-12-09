@@ -57,10 +57,10 @@ for (const [label, engine, contextOptions] of [
       await status.filter({ hasText: "Dernier scan réussi" }).waitFor();
       assert.match(await status.textContent(), /API accessible/);
       assert.equal(await page.locator("#conversionMode").locator("option").count(), 2);
-      await page.locator("summary").click();
+      await page.locator("details.panel > summary").click();
       assert.match(await page.locator("#scanDetailsBody").textContent(), /Compétition de test/);
       assert.match(await page.locator("#scanDetailsBody").textContent(), /300/);
-      await page.locator("summary").click();
+      await page.locator("details.panel > summary").click();
 
       // A stale snapshot must be identified and rejected in both modes.
       const old = new Date(Date.now() - 25 * 3600000).toISOString();
@@ -79,7 +79,7 @@ for (const [label, engine, contextOptions] of [
       data = fixture({ api_status: "unavailable", error: "Collecte de test indisponible" });
       await page.reload();
       await status.filter({ hasText: "API indisponible" }).waitFor();
-      await page.locator("summary").click();
+      await page.locator("details.panel > summary").click();
       assert.match(await page.locator("#scanDetailsBody").textContent(), /Collecte de test indisponible/);
 
       // A temporary publication failure on an already loaded page must
@@ -101,7 +101,7 @@ for (const [label, engine, contextOptions] of [
       });
       await page.reload();
       await status.filter({ hasText: "Dernier scan réussi" }).waitFor();
-      await page.locator("summary").click();
+      await page.locator("details.panel > summary").click();
       assert.ok((await page.locator("#scanDetailsBody").textContent()).includes(hostile));
       assert.equal(await page.locator("#scanDetailsBody img").count(), 0);
       assert.equal(await page.evaluate(() => window.__injected), undefined);
@@ -112,6 +112,50 @@ for (const [label, engine, contextOptions] of [
       await status.filter({ hasText: "format de données invalide" }).waitFor();
       assert.match(await status.textContent(), /dernière version conservée/);
       assert.ok((await page.locator("#scanDetailsBody").textContent()).includes(hostile));
+
+      // Reject malformed nested entries and preserve the previous accepted version.
+      for (const invalid of [
+        {events: [null]},
+        {competitions: [null]},
+        {scan_history: [null]},
+        {events: [{id:"bad", title:"Bad", home:"A", away:"B", time:new Date().toISOString(),
+          books:{winamax_fr:{"1":3,"N":"NaN","2":3}}}]},
+        {attempted_at:"invalid-date"}
+      ]) {
+        data = fixture(invalid);
+        const requestsBefore = fetchCount;
+        await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+        await page.waitForFunction(() => document.querySelector("#dataStatus").textContent.includes("format de données invalide"));
+        // Wait for this specific request, not the previous error message.
+        await new Promise(resolve => {
+          const poll = setInterval(() => { if (fetchCount > requestsBefore) { clearInterval(poll); resolve(); } }, 20);
+          setTimeout(() => { clearInterval(poll); resolve(); }, 5000);
+        });
+        assert.ok(fetchCount > requestsBefore);
+        await page.waitForTimeout(100);
+        assert.match(await status.textContent(), /dernière version conservée/);
+        assert.ok((await page.locator("#scanDetailsBody").textContent()).includes(hostile));
+      }
+
+      // CSP prevents execution of dynamically inserted inline scripts.
+      const inlineBlocked = await page.evaluate(() => {
+        const script = document.createElement("script");
+        script.textContent = "window.__cspProbe = true";
+        document.head.appendChild(script);
+        script.remove();
+        return window.__cspProbe !== true;
+      });
+      assert.equal(inlineBlocked, true);
+
+      // Verify persistence and user-directed deletion of local values.
+      await page.locator("#balanceWinamax").fill("10");
+      await page.locator("#balanceWinamax").dispatchEvent("change");
+      assert.ok(await page.evaluate(() => localStorage.getItem("conversion-fb-v2")));
+      await page.locator("details").filter({hasText:"Confidentialité sur cet appareil"}).locator("summary").click();
+      await page.locator("#clearLocalSettings").click();
+      assert.equal(await page.locator("#balanceWinamax").inputValue(), "0");
+      assert.equal(await page.evaluate(() => localStorage.getItem("conversion-fb-v2")), null);
+      assert.match(await page.locator("#privacyStatus").textContent(), /effacés/);
 
       // Mathematical invariants on synthetic symmetric fixtures only.
       const checks = await page.evaluate(() => {
@@ -174,7 +218,7 @@ for (const [label, engine, contextOptions] of [
         const startedAt = Date.now();
         data = fixture({
           events: Array.from({length: count}, (_, i) => ({
-            id: "fixture-" + i, title: "Test " + i,
+            id: "fixture-" + i, title: "Test " + i, home: "A" + i, away: "B" + i,
             time: new Date(Date.now() + 3600000).toISOString(),
             collected_at: stamp, books: {}
           })),
@@ -189,7 +233,7 @@ for (const [label, engine, contextOptions] of [
         });
         await page.reload();
         await status.filter({hasText: "Dernier scan réussi"}).waitFor();
-        await page.locator("summary").click();
+        await page.locator("details.panel > summary").click();
         const details = page.locator("#scanDetailsBody");
         assert.match(await details.textContent(), new RegExp("moins de 24 h : " + count));
         assert.equal(await details.locator("tbody tr").count(), 54);
