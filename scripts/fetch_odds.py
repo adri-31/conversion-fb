@@ -1,3 +1,4 @@
+import calendar
 import json
 import os
 from datetime import datetime, timedelta, timezone
@@ -11,6 +12,12 @@ OUT = Path(__file__).resolve().parents[1] / "site" / "data" / "odds.json"
 API_KEY = os.environ.get("THE_ODDS_API_KEY", "").strip()
 MIN_START_DELAY = timedelta(minutes=5)
 QUOTA_RESERVE = 10
+CACHE = OUT.parents[2] / '.scan-cache' / 'odds.json'
+PRIORITY = ('soccer_france_ligue_one', 'soccer_epl', 'soccer_spain_la_liga', 'soccer_germany_bundesliga', 'soccer_italy_serie_a')
+SCAN_HOURS = (7, 17)
+SCAN_MINUTE = 17
+FRESH_AGE = timedelta(hours=24)
+
 
 
 def write(payload):
@@ -47,9 +54,9 @@ def request_json(url, label):
 
 def active_soccer_sports():
     params = urlencode({"apiKey": API_KEY, "all": "false"})
-    body, _, error = request_json(f"https://api.the-odds-api.com/v4/sports/?{params}", "sports")
+    body, quota, error = request_json(f"https://api.the-odds-api.com/v4/sports/?{params}", "sports")
     if error or not isinstance(body, list):
-        return [], error or "sports: réponse invalide"
+        return [], quota, error or "sports: réponse invalide"
 
     sports = []
     for sport in body:
@@ -62,7 +69,7 @@ def active_soccer_sports():
             continue
         sports.append((sport.get("title") or key, key))
     sports.sort(key=lambda x: x[0].casefold())
-    return sports, None
+    return sports, quota, None
 
 
 def normalize_event(event, label, now):
@@ -125,89 +132,145 @@ def fetch_sport(label, key):
     return body if isinstance(body, list) else [], quota, error
 
 
+def read_cache():
+    try:
+        value = json.loads(CACHE.read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def next_scan(now):
+    for offset in range(2):
+        day = now + timedelta(days=offset)
+        for hour in SCAN_HOURS:
+            slot = day.replace(hour=hour, minute=SCAN_MINUTE, second=0, microsecond=0)
+            if slot > now:
+                return slot
+    raise RuntimeError("next scan not found")
+
+
+def monthly_slots(now):
+    days = calendar.monthrange(now.year, now.month)[1] - now.day
+    future_today = sum(now.replace(hour=h, minute=SCAN_MINUTE, second=0, microsecond=0) > now
+                       for h in SCAN_HOURS)
+    return 1 + days * len(SCAN_HOURS) + future_today
+
+
+def scan_budget(remaining, now, full):
+    usable = max(0, remaining - QUOTA_RESERVE)
+    slots = monthly_slots(now)
+    daily = min(5, usable // slots)
+    if full:
+        return min(40, max(daily, usable - 5 * (slots - 1)))
+    return daily
+
+
 def main():
     now = datetime.now(timezone.utc)
     generated_at = now.isoformat()
+    cache = read_cache()
+    snapshots = cache.get("snapshots", {})
+    last_success = cache.get("last_success")
+    errors = []
+    quota = {}
+    sports = []
+    succeeded = 0
+    attempted = 0
+    planned = []
+    # GitHub passes the triggering cron; push/manual runs use the light scan.
+    full = os.environ.get("SCAN_MODE") == "full" or not snapshots
     if not API_KEY:
-        write({
-            "generated_at": generated_at,
-            "events": [],
-            "quota": {},
-            "errors": [],
-            "sports_scanned": 0,
-            "sports_available": 0,
-            "error": "clé API GitHub non configurée",
-        })
-        return
-
-    sports, sports_error = active_soccer_sports()
-    if sports_error:
-        write({
-            "generated_at": generated_at,
-            "events": [],
-            "quota": {},
-            "errors": [sports_error],
-            "sports_scanned": 0,
-            "sports_available": 0,
-            "error": "impossible de récupérer la liste des compétitions de football",
-        })
-        return
-
-    events, errors, quota = [], [], {}
-    scanned = 0
-    stopped_for_quota = False
-
-    for label, sport_key in sports:
-        raw, q, error = fetch_sport(label, sport_key)
-        scanned += 1
-        if q:
-            quota = q
+        errors.append("clé API GitHub non configurée")
+    else:
+        sports, quota, error = active_soccer_sports()
         if error:
             errors.append(error)
         else:
-            for event in raw:
-                normalized = normalize_event(event, label, now)
-                if normalized:
-                    events.append(normalized)
-
-        remaining = quota.get("remaining")
-        if remaining is not None:
             try:
-                if int(remaining) <= QUOTA_RESERVE:
-                    stopped_for_quota = True
-                    errors.append(f"Scan arrêté pour conserver {QUOTA_RESERVE} crédits API de sécurité.")
-                    break
-            except ValueError:
-                pass
+                remaining = int(quota.get("remaining"))
+            except (TypeError, ValueError):
+                remaining = None
+                errors.append("quota API inconnu : collecte suspendue par sécurité")
+            if remaining is not None:
+                budget = scan_budget(remaining, now, full)
+                if budget == 0:
+                    errors.append("Collecte suspendue pour préserver le quota API mensuel.")
+                priority = {key: i for i, key in enumerate(PRIORITY)}
+                ranked = sorted(sports, key=lambda x: (
+                    priority.get(x[1], len(PRIORITY)),
+                    snapshots.get(x[1], {}).get("updated_at", ""),
+                    x[0].casefold(),
+                ))
+                planned = ranked[:budget]
+                for label, key in planned:
+                    if remaining <= QUOTA_RESERVE:
+                        errors.append("Collecte arrêtée pour préserver les crédits de sécurité.")
+                        break
+                    attempted += 1
+                    raw, q, error = fetch_sport(label, key)
+                    if q:
+                        quota = q
+                        try:
+                            remaining = int(q.get("remaining"))
+                        except (TypeError, ValueError):
+                            # Assume one credit when headers are missing.
+                            remaining -= 1
+                    else:
+                        remaining -= 1
+                    if error:
+                        errors.append(error)
+                        if "API 401" in error or "API 403" in error or "API 429" in error:
+                            break
+                        continue
+                    normalized = [normalize_event(event, label, now) for event in raw]
+                    snapshots[key] = {"updated_at": generated_at,
+                                      "events": [event for event in normalized if event]}
+                    succeeded += 1
 
-    dedup = {}
-    for event in events:
-        event_id = event.get("id")
-        if not event_id:
+    if succeeded:
+        last_success = generated_at
+    # Retain historical snapshots in the private runner cache, not in the live
+    # calculation dataset. Only successful collections from the last 24h qualify.
+    active_keys = {key for _, key in sports}
+    fresh_events = {}
+    for key, snapshot in snapshots.items():
+        updated = parse_iso(snapshot.get("updated_at"))
+        if updated is None or not timedelta(0) <= now - updated <= FRESH_AGE:
             continue
-        if event_id not in dedup:
-            dedup[event_id] = event
-        else:
-            dedup[event_id]["books"].update(event["books"])
-            dedup[event_id]["book_updates"].update(event.get("book_updates", {}))
+        if sports and key not in active_keys:
+            continue
+        for event in snapshot.get("events", []):
+            start = parse_iso(event.get("time"))
+            if start is not None and start > now + MIN_START_DELAY and event.get("id"):
+                fresh_events[event["id"]] = event
 
-    events = sorted(dedup.values(), key=lambda e: e.get("time") or "9999")
-    complete = scanned == len(sports) and not stopped_for_quota
+    CACHE.parent.mkdir(parents=True, exist_ok=True)
+    CACHE.write_text(json.dumps({"snapshots": snapshots, "last_success": last_success},
+                                ensure_ascii=False), encoding="utf-8")
+    events = sorted(fresh_events.values(), key=lambda event: event["time"])
+    error = None if succeeded and events else (
+        "aucun match exploitable" if succeeded else
+        "aucun nouveau scan réussi ; données précédentes conservées"
+    )
     write({
-        "generated_at": generated_at,
+        "generated_at": last_success,
+        "attempted_at": generated_at,
+        "next_scan_at": next_scan(now).isoformat(),
         "events": events,
         "quota": quota,
         "errors": errors,
-        "sports_scanned": scanned,
+        "sports_scanned": succeeded,
+        "sports_planned": len(planned),
         "sports_available": len(sports),
-        "complete_scan": complete,
+        "scan_mode": "full" if full else "priority",
+        "complete_scan": bool(sports) and succeeded == len(sports),
         "books": list(BOOKS),
-        "error": None if events else ("aucun match exploitable" if not errors else "récupération partielle ou impossible"),
+        "error": error,
     })
-    print(
-        f"Generated {len(events)} events from {scanned}/{len(sports)} soccer competitions; "
-        f"errors={len(errors)}; remaining={quota.get('remaining', '?')}"
-    )
+    print(f"Generated {len(events)} events from {succeeded}/{len(planned)} planned soccer competitions; "
+          f"attempted={attempted}; available={len(sports)}; errors={len(errors)}; "
+          f"remaining={quota.get('remaining', '?')}")
 
 
 if __name__ == "__main__":
