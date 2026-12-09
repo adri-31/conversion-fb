@@ -99,6 +99,29 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(len(scanner.select_sports(sports, snapshots, 0, False)), 0)
         self.assertEqual(len(scanner.select_sports(sports, snapshots, 40, True)), len(sports))
 
+    def test_timezone_required_for_timestamps(self):
+        self.assertIsNone(scanner.parse_iso("2026-12-09T08:00:00"))
+        self.assertIsNone(scanner.parse_iso("invalid"))
+        self.assertIsNotNone(scanner.parse_iso("2026-12-09T08:00:00Z"))
+
+    def test_catalogue_retries_temporary_failure(self):
+        responses = [(None, {}, "sports: TimeoutError"),
+                     ([{"key": "soccer_epl", "active": True, "group": "Soccer"}],
+                      {"remaining": "341"}, None)]
+        with patch.object(scanner, "request_json", side_effect=responses) as req, \
+             patch.object(scanner.time, "sleep"):
+            sports, quota, error = scanner.active_soccer_sports()
+        self.assertEqual(req.call_count, 2)
+        self.assertEqual(sports, [("soccer_epl", "soccer_epl")])
+        self.assertIsNone(error)
+
+    def test_catalogue_does_not_retry_authentication_failure(self):
+        with patch.object(scanner, "request_json", return_value=(None, {}, "sports: API 401")) as req:
+            sports, quota, error = scanner.active_soccer_sports()
+        self.assertEqual(req.call_count, 1)
+        self.assertEqual(sports, [])
+        self.assertIsNotNone(error)
+
 
 if __name__ == "__main__":
     unittest.main()
