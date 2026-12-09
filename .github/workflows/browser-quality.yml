@@ -5,11 +5,15 @@ on:
     branches: [main]
     paths:
       - "site/**"
+      - "scripts/fetch_odds.py"
+      - "scripts/test_fetch_odds.py"
       - "tests/browser-smoke.cjs"
       - ".github/workflows/browser-quality.yml"
   pull_request:
     paths:
       - "site/**"
+      - "scripts/fetch_odds.py"
+      - "scripts/test_fetch_odds.py"
       - "tests/browser-smoke.cjs"
       - ".github/workflows/browser-quality.yml"
   workflow_dispatch:
@@ -26,6 +30,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Validate scanner offline
+        run: |
+          python3 -m py_compile scripts/fetch_odds.py
+          python3 -m unittest discover -s scripts -p "test_fetch_odds.py"
       - name: Install pinned browser test tooling
         run: |
           npm install --no-save --no-package-lock --no-audit --no-fund playwright@1.56.1

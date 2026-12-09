@@ -1,5 +1,6 @@
 import calendar
 import json
+import math
 import os
 import time
 from datetime import datetime, timedelta, timezone
@@ -21,9 +22,20 @@ FRESH_AGE = timedelta(hours=24)
 
 
 
+def atomic_json(path, payload, **kwargs):
+    # Reject non-standard numeric values and replace only after a complete write.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = json.dumps(payload, ensure_ascii=False, allow_nan=False, **kwargs)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    try:
+        temporary.write_text(data, encoding="utf-8")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def write(payload):
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_json(OUT, payload, indent=2)
 
 
 def parse_iso(value):
@@ -48,9 +60,9 @@ def request_json(url, label):
             }
             return body, quota, None
     except HTTPError as exc:
-        detail = exc.read(300).decode("utf-8", errors="replace")
-        return None, {}, f"{label}: API {exc.code} · {detail}"
-    except (URLError, TimeoutError, json.JSONDecodeError) as exc:
+        # Do not publish arbitrary upstream error bodies or request URLs.
+        return None, {}, f"{label}: API {exc.code}"
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         return None, {}, f"{label}: {type(exc).__name__}"
 
 
@@ -68,49 +80,66 @@ def active_soccer_sports():
 
     sports = []
     for sport in body:
+        if not isinstance(sport, dict):
+            return [], quota, "sports: entrée invalide"
         key = sport.get("key", "")
+        if not isinstance(key, str):
+            return [], quota, "sports: identifiant invalide"
         if not sport.get("active"):
             continue
         if sport.get("group") != "Soccer" and not key.startswith("soccer_"):
             continue
         if sport.get("has_outrights"):
             continue
-        sports.append((sport.get("title") or key, key))
+        if not key.startswith("soccer_") or not key.replace("_", "").isalnum():
+            continue
+        label = sport.get("title")
+        sports.append((label if isinstance(label, str) and label else key, key))
+    sports = [(label, key) for key, label in {key: label for label, key in sports}.items()]
     sports.sort(key=lambda x: x[0].casefold())
     return sports, quota, None
 
 
+def object_list(value):
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
 def normalize_event(event, label, now):
+    if not isinstance(event, dict):
+        return None
     start = parse_iso(event.get("commence_time"))
     if start is None or start <= now + MIN_START_DELAY:
         return None
 
     home, away = event.get("home_team"), event.get("away_team")
-    if not home or not away:
+    if not all(isinstance(value, str) and value for value in (home, away, event.get("id"))):
+        return None
+    if home == away:
         return None
 
     books = {}
     book_updates = {}
-    for bookmaker in event.get("bookmakers", []):
+    for bookmaker in object_list(event.get("bookmakers")):
         key = bookmaker.get("key")
         if key not in BOOKS:
             continue
-        for market in bookmaker.get("markets", []):
+        for market in object_list(bookmaker.get("markets")):
             if market.get("key") != "h2h":
                 continue
-            outcomes = {o.get("name"): o.get("price") for o in market.get("outcomes", [])}
+            outcomes = {o["name"]: o.get("price") for o in object_list(market.get("outcomes"))
+                        if isinstance(o.get("name"), str)}
             if home in outcomes and away in outcomes and outcomes.get("Draw") is not None:
                 try:
-                    books[key] = {
-                        "1": float(outcomes[home]),
-                        "N": float(outcomes["Draw"]),
-                        "2": float(outcomes[away]),
-                    }
+                    values = {"1": float(outcomes[home]), "N": float(outcomes["Draw"]),
+                              "2": float(outcomes[away])}
+                    if not all(math.isfinite(value) and value > 1 for value in values.values()):
+                        continue
+                    books[key] = values
                     raw_update = market.get("last_update") or bookmaker.get("last_update")
                     stamp = parse_iso(raw_update)
                     book_updates[key] = stamp.isoformat() if stamp and stamp <= now else None
-                except (TypeError, ValueError):
-                    pass
+                except (TypeError, ValueError, OverflowError):
+                    continue
                 break
 
     if not books:
@@ -139,7 +168,7 @@ def fetch_sport(label, key):
     })
     url = f"https://api.the-odds-api.com/v4/sports/{key}/odds?{params}"
     body, quota, error = request_json(url, label)
-    if not isinstance(body, list):
+    if not isinstance(body, list) or any(not isinstance(item, dict) for item in body):
         return [], quota, error or f"{label}: réponse invalide"
     return body, quota, error
 
@@ -311,9 +340,7 @@ def main():
         "remaining": quota.get("remaining"),
         "matches": len(events),
     }])[-70:]
-    CACHE.parent.mkdir(parents=True, exist_ok=True)
-    CACHE.write_text(json.dumps({"snapshots": snapshots, "last_success": last_success,
-                                "history": history}, ensure_ascii=False), encoding="utf-8")
+    atomic_json(CACHE, {"snapshots": snapshots, "last_success": last_success, "history": history})
     error = None if succeeded and events else (
         "aucun match exploitable" if succeeded else
         "aucun nouveau scan réussi ; données précédentes conservées"
