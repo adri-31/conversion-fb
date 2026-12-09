@@ -378,6 +378,12 @@ function renderScanHealth() {
     return "<tr><td>" + escapeHtml(comp.label) + "</td><td>" + escapeHtml(label) +
       "</td><td>" + collectionAge(comp.last_success_at, now) + "</td></tr>";
   }).join("");
+  const history = (Array.isArray(dataset.scan_history) ? dataset.scan_history : []).slice(-14).reverse();
+  const historyRows = history.map(entry => "<tr><td>" + displayDate(entry.attempted_at) +
+    "</td><td>" + escapeHtml(entry.api_status || "inconnu") + "</td><td>" +
+    Number(entry.succeeded || 0) + "/" + Number(entry.planned || 0) + "</td><td>" +
+    Number(entry.errors || 0) + "</td><td>" + escapeHtml(entry.remaining ?? "inconnu") +
+    "</td></tr>").join("");
   const overdue = dataset.next_scan_at && now > Date.parse(dataset.next_scan_at);
   details.innerHTML = "<p>Dernière tentative : " + attempt + " · dernier succès : " + last +
     "<br>Prochain passage prévu : " + next + (overdue ? " (horaire dépassé, recharge la page)" : "") +
@@ -386,27 +392,63 @@ function renderScanHealth() {
     " · matchs à venir collectés depuis moins de 24 h : " + eligible + "</p>" +
     "<p>Les âges ci-dessous correspondent aux collectes, pas aux dernières modifications des cotes par les bookmakers. Une collecte ciblée ne couvre pas toutes les compétitions.</p>" +
     (dataset.error ? "<p class='status warn'>" + escapeHtml(dataset.error) + "</p>" : "") +
-    (rows ? "<div style='overflow:auto'><table><thead><tr><th>Compétition</th><th>État</th><th>Âge de la collecte</th></tr></thead><tbody>" + rows + "</tbody></table></div>" : "");
+    (rows ? "<div style='overflow:auto'><table><thead><tr><th>Compétition</th><th>État</th><th>Âge de la collecte</th></tr></thead><tbody>" + rows + "</tbody></table></div>" : "") +
+    (historyRows ? "<h3>Historique des 14 dernières tentatives</h3><div style='overflow:auto'><table><thead><tr><th>Date</th><th>État API</th><th>Collectes réussies</th><th>Erreurs</th><th>Crédits restants</th></tr></thead><tbody>" + historyRows + "</tbody></table></div>" : "");
 }
 
-async function boot() {
-  restoreSettings();
+let refreshInProgress = false;
+let refreshError = false;
+
+async function refreshPublishedData() {
+  if (refreshInProgress || els.button.disabled || document.hidden) return;
+  refreshInProgress = true;
   try {
     const res = await fetch(`data/odds.json?t=${Date.now()}`, {cache:"no-store"});
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    dataset = await res.json();
+    const incoming = await res.json();
+    if (!Array.isArray(incoming.events)) throw new Error("format de données invalide");
+    if (els.button.disabled) return;
+    const oldStamp = dataset?.attempted_at || dataset?.generated_at;
+    const newStamp = incoming.attempted_at || incoming.generated_at;
+    if (oldStamp && (!newStamp || Date.parse(newStamp) < Date.parse(oldStamp))) {
+      throw new Error("version publiée plus ancienne que celle chargée");
+    }
+    const changed = oldStamp && newStamp && oldStamp !== newStamp;
+    dataset = incoming;
+    refreshError = false;
     if (!dataset.generated_at && !dataset.attempted_at) {
       els.status.className = "status warn";
       els.status.textContent = dataset.error || "En attente du premier scan.";
     } else {
       renderScanHealth();
-      setInterval(renderScanHealth, 60000);
+    }
+    const notice = document.getElementById("reloadStatus");
+    if (notice) {
+      if (changed && els.results.textContent.trim()) {
+        notice.textContent = "Nouvelles données publiées. Les résultats déjà affichés n'ont pas été recalculés.";
+      } else if (changed || !notice.textContent) {
+        notice.textContent = "Données publiées vérifiées automatiquement toutes les 2 minutes.";
+      }
     }
   } catch (err) {
+    refreshError = true;
+    if (!dataset) dataset = {events: []};
     els.status.className = "status warn";
-    els.status.textContent = `Impossible de charger les cotes : ${err.message}`;
-    dataset = {events: []};
+    els.status.textContent = "Impossible de recharger les données publiées : " + err.message +
+      (dataset.generated_at ? " · dernière version conservée" : "");
+  } finally {
+    refreshInProgress = false;
   }
+}
+
+async function boot() {
+  restoreSettings();
+  await refreshPublishedData();
+  setInterval(() => { if (!refreshError) renderScanHealth(); }, 60000);
+  setInterval(refreshPublishedData, 120000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshPublishedData();
+  });
 }
 
 els.button.addEventListener("click", calculate);
