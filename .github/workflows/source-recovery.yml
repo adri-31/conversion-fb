@@ -1,0 +1,41 @@
+name: Source recovery verification
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/source-recovery.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Create and independently restore source bundle
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          git cat-file -e "$BASE_SHA^{commit}"
+          git branch recovery-source "$BASE_SHA"
+          git bundle create "$RUNNER_TEMP/conversion-fb-source.bundle" refs/heads/recovery-source
+          git bundle verify "$RUNNER_TEMP/conversion-fb-source.bundle"
+          git clone --branch recovery-source "$RUNNER_TEMP/conversion-fb-source.bundle" "$RUNNER_TEMP/restored"
+          test "$(git -C "$RUNNER_TEMP/restored" rev-parse HEAD)" = "$BASE_SHA"
+          git -C "$RUNNER_TEMP/restored" fsck --full
+          sha256sum "$RUNNER_TEMP/conversion-fb-source.bundle" | sed 's@ .*/@  @' > "$RUNNER_TEMP/conversion-fb-source.sha256"
+          printf '%s\n' "$BASE_SHA" > "$RUNNER_TEMP/source-commit.txt"
+          echo "Source history restored at $BASE_SHA"
+      - name: Export verified source bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: verified-source-recovery
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/conversion-fb-source.bundle
+            ${{ runner.temp }}/conversion-fb-source.sha256
+            ${{ runner.temp }}/source-commit.txt
