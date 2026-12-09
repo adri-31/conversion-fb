@@ -17,6 +17,7 @@ on:
       - "tests/browser-smoke.cjs"
       - ".github/workflows/browser-quality.yml"
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -27,6 +28,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -36,7 +39,7 @@ jobs:
           python3 -m unittest discover -s scripts -p "test_fetch_odds.py"
       - name: Install pinned browser test tooling
         run: |
-          npm install --no-save --no-package-lock --no-audit --no-fund playwright@1.56.1
+          npm install --no-save --no-package-lock --no-audit --no-fund --ignore-scripts playwright@1.56.1
           npx playwright install --with-deps chromium webkit
       - name: Run isolated browser tests
         run: |
