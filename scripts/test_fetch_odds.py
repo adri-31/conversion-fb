@@ -45,8 +45,35 @@ class ScannerTests(unittest.TestCase):
             result = json.loads(out.read_text())
             self.assertEqual(result["generated_at"], past)
             self.assertIsNotNone(result["error"])
-            self.assertEqual(result["events"], [event])
+            self.assertEqual(result["events"], [{**event, "collected_at": past}])
+            self.assertEqual(result["api_status"], "unavailable")
+            self.assertEqual(result["competitions"][0]["status"], "cached")
             self.assertEqual(json.loads(cache.read_text()), original)
+
+    def test_expired_snapshot_is_excluded_but_retained(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "cache" / "odds.json"
+            out = Path(tmp) / "site" / "odds.json"
+            cache.parent.mkdir()
+            now = datetime.now(timezone.utc)
+            past = (now - timedelta(hours=25)).isoformat()
+            event = {"id": "test", "time": (now + timedelta(days=1)).isoformat()}
+            original = {"snapshots": {"soccer_epl": {"updated_at": past, "events": [event]}},
+                        "last_success": past}
+            cache.write_text(json.dumps(original))
+            with patch.multiple(scanner, CACHE=cache, OUT=out, API_KEY="test"), \
+                 patch.object(scanner, "active_soccer_sports", return_value=([], {}, "failure")):
+                scanner.main()
+            result = json.loads(out.read_text())
+            self.assertEqual(result["events"], [])
+            self.assertEqual(result["competitions"][0]["status"], "stale")
+            self.assertEqual(json.loads(cache.read_text()), original)
+
+    def test_invalid_api_response_is_not_a_success(self):
+        with patch.object(scanner, "request_json", return_value=({"unexpected": True}, {}, None)):
+            events, quota, error = scanner.fetch_sport("Test", "soccer_epl")
+        self.assertEqual(events, [])
+        self.assertIsNotNone(error)
 
 
 if __name__ == "__main__":

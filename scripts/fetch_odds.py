@@ -129,7 +129,9 @@ def fetch_sport(label, key):
     })
     url = f"https://api.the-odds-api.com/v4/sports/{key}/odds?{params}"
     body, quota, error = request_json(url, label)
-    return body if isinstance(body, list) else [], quota, error
+    if not isinstance(body, list):
+        return [], quota, error or f"{label}: réponse invalide"
+    return body, quota, error
 
 
 def read_cache():
@@ -178,6 +180,9 @@ def main():
     succeeded = 0
     attempted = 0
     planned = []
+    refreshed = set()
+    failed = set()
+    api_status = "unavailable"
     # GitHub passes the triggering cron; push/manual runs use the light scan.
     full = os.environ.get("SCAN_MODE") == "full" or not snapshots
     if not API_KEY:
@@ -187,14 +192,17 @@ def main():
         if error:
             errors.append(error)
         else:
+            api_status = "available"
             try:
                 remaining = int(quota.get("remaining"))
             except (TypeError, ValueError):
                 remaining = None
+                api_status = "quota_unknown"
                 errors.append("quota API inconnu : collecte suspendue par sécurité")
             if remaining is not None:
                 budget = scan_budget(remaining, now, full)
                 if budget == 0:
+                    api_status = "quota_paused"
                     errors.append("Collecte suspendue pour préserver le quota API mensuel.")
                 priority = {key: i for i, key in enumerate(PRIORITY)}
                 ranked = sorted(sports, key=lambda x: (
@@ -219,14 +227,18 @@ def main():
                     else:
                         remaining -= 1
                     if error:
+                        failed.add(key)
                         errors.append(error)
                         if "API 401" in error or "API 403" in error or "API 429" in error:
                             break
                         continue
                     normalized = [normalize_event(event, label, now) for event in raw]
-                    snapshots[key] = {"updated_at": generated_at,
+                    snapshots[key] = {"updated_at": generated_at, "label": label,
                                       "events": [event for event in normalized if event]}
+                    refreshed.add(key)
                     succeeded += 1
+                if failed:
+                    api_status = "degraded" if succeeded else "unavailable"
 
     if succeeded:
         last_success = generated_at
@@ -234,6 +246,22 @@ def main():
     # calculation dataset. Only successful collections from the last 24h qualify.
     active_keys = {key for _, key in sports}
     fresh_events = {}
+    competition_health = []
+    labels = dict((key, label) for label, key in sports)
+    for key in sorted(active_keys | set(snapshots)):
+        snapshot = snapshots.get(key, {})
+        updated = parse_iso(snapshot.get("updated_at"))
+        fresh = updated is not None and timedelta(0) <= now - updated <= FRESH_AGE
+        eligible = not sports or key in active_keys
+        competition_health.append({
+            "key": key,
+            "label": labels.get(key) or snapshot.get("label") or key,
+            "last_success_at": snapshot.get("updated_at"),
+            "status": ("refreshed" if key in refreshed else "failed" if key in failed else
+                       "cached" if fresh else "stale" if updated else "not_scanned") if eligible else "inactive",
+            "matches": sum(1 for event in snapshot.get("events", [])
+                           if (parse_iso(event.get("time")) or now) > now + MIN_START_DELAY) if fresh and eligible else 0,
+        })
     for key, snapshot in snapshots.items():
         updated = parse_iso(snapshot.get("updated_at"))
         if updated is None or not timedelta(0) <= now - updated <= FRESH_AGE:
@@ -243,7 +271,7 @@ def main():
         for event in snapshot.get("events", []):
             start = parse_iso(event.get("time"))
             if start is not None and start > now + MIN_START_DELAY and event.get("id"):
-                fresh_events[event["id"]] = event
+                fresh_events[event["id"]] = {**event, "collected_at": snapshot.get("updated_at")}
 
     CACHE.parent.mkdir(parents=True, exist_ok=True)
     CACHE.write_text(json.dumps({"snapshots": snapshots, "last_success": last_success},
@@ -256,6 +284,9 @@ def main():
     write({
         "generated_at": last_success,
         "attempted_at": generated_at,
+        "api_status": api_status,
+        "competitions": competition_health,
+        "freshness_limit_hours": int(FRESH_AGE.total_seconds() // 3600),
         "next_scan_at": next_scan(now).isoformat(),
         "events": events,
         "quota": quota,

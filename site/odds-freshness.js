@@ -248,7 +248,7 @@ calculate = async function () {
   }
   saveSettings();
   const cutoff = Date.now() + MIN_TIME_BEFORE_KICKOFF_MS;
-  const events = dataset.events.filter(match => Date.parse(match.time) > cutoff &&
+  const events = dataset.events.filter(match => eventIsFresh(match) && Date.parse(match.time) > cutoff &&
     books.some(book => hasOdds21(match, book))
   );
   const score = match => Math.max(...books.filter(book => hasOdds21(match, book)).map(book =>

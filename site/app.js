@@ -207,11 +207,16 @@ function scanIsFresh(scan, now = Date.now()) {
   return !scan?.error && age >= 0 && age <= MAX_SCAN_AGE_MS;
 }
 
+function eventIsFresh(event, now = Date.now()) {
+  const age = now - Date.parse(event.collected_at || dataset?.generated_at);
+  return age >= 0 && age <= MAX_SCAN_AGE_MS;
+}
+
 function buildPairs(events, bals) {
   const books = activeBooks(bals);
   const earliestKickoff = Date.now() + MIN_TIME_BEFORE_KICKOFF_MS;
   const validEvents = events.filter(event =>
-    Date.parse(event.time) > earliestKickoff && books.every(book => event.books?.[book])
+    eventIsFresh(event) && Date.parse(event.time) > earliestKickoff && books.every(book => event.books?.[book])
   );
   const pairs = [];
   for (let i = 0; i < validEvents.length; i++) {
@@ -329,28 +334,73 @@ async function calculate() {
   }
 }
 
+function displayDate(value) {
+  const date = value ? new Date(value) : null;
+  return date && !Number.isNaN(date.valueOf())
+    ? date.toLocaleString("fr-FR", {dateStyle:"short", timeStyle:"short"}) : "inconnue";
+}
+
+function collectionAge(value, now = Date.now()) {
+  const minutes = Math.floor((now - Date.parse(value)) / 60000);
+  if (!Number.isFinite(minutes) || minutes < 0) return "inconnu";
+  return minutes < 60 ? minutes + " min" : Math.floor(minutes / 60) + " h " + minutes % 60 + " min";
+}
+
+function renderScanHealth() {
+  if (!dataset || !dataset.generated_at && !dataset.attempted_at) return;
+  const now = Date.now();
+  const api = {
+    available: "API accessible lors du dernier scan",
+    degraded: "API partiellement accessible",
+    unavailable: "API indisponible lors du dernier scan",
+    quota_unknown: "Quota inconnu · collecte suspendue",
+    quota_paused: "Collecte suspendue pour préserver le quota"
+  }[dataset.api_status] || "État API non vérifié";
+  const fresh = scanIsFresh(dataset, now);
+  const remaining = dataset.quota?.remaining;
+  const last = displayDate(dataset.generated_at);
+  const attempt = displayDate(dataset.attempted_at);
+  const next = displayDate(dataset.next_scan_at);
+  const eligible = (dataset.events || []).filter(e => eventIsFresh(e, now) &&
+    Date.parse(e.time) > now + MIN_TIME_BEFORE_KICKOFF_MS).length;
+  els.status.className = "status " + (fresh && dataset.api_status === "available" ? "ok" : "warn");
+  els.status.textContent = (fresh ? "Dernier scan réussi : " : "Cotes indisponibles ou périmées · dernier succès : ") + last
+    + " (" + collectionAge(dataset.generated_at, now) + ") · " + api;
+  const details = document.getElementById("scanDetailsBody");
+  if (!details) return;
+  const comps = Array.isArray(dataset.competitions) ? dataset.competitions : [];
+  const statuses = {refreshed:"Actualisée",failed:"Échec de collecte",cached:"Données conservées",stale:"Périmée",not_scanned:"Non scannée",inactive:"Inactive"};
+  const rows = comps.map(comp => {
+    const age = now - Date.parse(comp.last_success_at);
+    const expired = !Number.isFinite(age) || age < 0 || age > MAX_SCAN_AGE_MS;
+    const label = comp.status === "inactive" ? "Inactive" : expired && comp.last_success_at
+      ? "Périmée" : statuses[comp.status] || "Inconnue";
+    return "<tr><td>" + escapeHtml(comp.label) + "</td><td>" + escapeHtml(label) +
+      "</td><td>" + collectionAge(comp.last_success_at, now) + "</td></tr>";
+  }).join("");
+  const overdue = dataset.next_scan_at && now > Date.parse(dataset.next_scan_at);
+  details.innerHTML = "<p>Dernière tentative : " + attempt + " · dernier succès : " + last +
+    "<br>Prochain passage prévu : " + next + (overdue ? " (horaire dépassé, recharge la page)" : "") +
+    "<br>Crédits restants : " + escapeHtml(remaining ?? "inconnu") +
+    " · compétitions actualisées : " + Number(dataset.sports_scanned || 0) + "/" + Number(dataset.sports_available || 0) +
+    " · matchs à venir collectés depuis moins de 24 h : " + eligible + "</p>" +
+    "<p>Les âges ci-dessous correspondent aux collectes, pas aux dernières modifications des cotes par les bookmakers. Une collecte ciblée ne couvre pas toutes les compétitions.</p>" +
+    (dataset.error ? "<p class='status warn'>" + escapeHtml(dataset.error) + "</p>" : "") +
+    (rows ? "<div style='overflow:auto'><table><thead><tr><th>Compétition</th><th>État</th><th>Âge de la collecte</th></tr></thead><tbody>" + rows + "</tbody></table></div>" : "");
+}
+
 async function boot() {
   restoreSettings();
   try {
     const res = await fetch(`data/odds.json?t=${Date.now()}`, {cache:"no-store"});
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     dataset = await res.json();
-    const generated = dataset.generated_at ? new Date(dataset.generated_at) : null;
-    const dateText = generated && !Number.isNaN(generated.valueOf())
-      ? generated.toLocaleString("fr-FR", {dateStyle:"short", timeStyle:"short"})
-      : "inconnue";
-    const remaining = dataset.quota?.remaining;
-    if (dataset.error) {
+    if (!dataset.generated_at && !dataset.attempted_at) {
       els.status.className = "status warn";
-      els.status.textContent = `Cotes indisponibles · ${dataset.error}`;
+      els.status.textContent = dataset.error || "En attente du premier scan.";
     } else {
-      els.status.className = !scanIsFresh(dataset) || dataset.complete_scan === false ? "status warn" : "status ok";
-      const scan = dataset.sports_available ? ` · ${dataset.sports_scanned}/${dataset.sports_available} compétitions` : "";
-      els.status.textContent = `${scanIsFresh(dataset) ? "Scan" : "Cotes périmées · scan du"} ${dateText}${scan}${remaining != null ? ` · quota ${remaining}` : ""}${dataset.scan_mode === "priority" ? " · scan ciblé" : ""}`;
-    }
-    if (dataset.next_scan_at) {
-      const next = new Date(dataset.next_scan_at);
-      if (!Number.isNaN(next.valueOf())) els.status.textContent += ` · prochain scan prévu : ${next.toLocaleString("fr-FR", {dateStyle:"short", timeStyle:"short"})}`;
+      renderScanHealth();
+      setInterval(renderScanHealth, 60000);
     }
   } catch (err) {
     els.status.className = "status warn";
