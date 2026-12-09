@@ -4,6 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="robots" content="noindex,nofollow,noarchive" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'" />
+  <meta name="referrer" content="no-referrer" />
   <title>Conversion Freebets</title>
   <link rel="stylesheet" href="style.css" />
 </head>
@@ -47,6 +49,12 @@
       </div>
       <button id="calculateBtn" class="primary" type="button">Trouver la meilleure conversion</button>
       <p id="progress" class="muted"></p>
+      <details>
+        <summary>Confidentialité sur cet appareil</summary>
+        <p>Les montants saisis sont conservés dans le navigateur, pas envoyés au serveur. Sur un appareil partagé, efface-les après utilisation.</p>
+        <button id="clearLocalSettings" type="button">Effacer les montants et résultats locaux</button>
+        <p id="privacyStatus" role="status"></p>
+      </details>
     </section>
 
     <section id="summary" class="summary hidden"></section>
@@ -57,7 +65,7 @@
       <p>Vérifie les cotes et les conditions de tes freebets avant de saisir les mises. Tu peux corriger les cotes directement dans le résultat.</p>
     </footer>
   </main>
-  <script src="app.js?v=6"></script>
+  <script src="app.js?v=7"></script>
   <script src="odds-freshness.js?v=6"></script>
 </body>
 </html>
