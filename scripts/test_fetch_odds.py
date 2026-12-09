@@ -122,6 +122,48 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(sports, [])
         self.assertIsNotNone(error)
 
+    def test_invalid_catalogue_item(self):
+        with patch.object(scanner, "request_json", return_value=([None], {}, None)):
+            sports, _, error = scanner.active_soccer_sports()
+        self.assertEqual(sports, [])
+        self.assertIsNotNone(error)
+
+    def test_invalid_event_item_is_not_success(self):
+        with patch.object(scanner, "request_json", return_value=([None], {}, None)):
+            events, _, error = scanner.fetch_sport("Test", "soccer_epl")
+        self.assertEqual(events, [])
+        self.assertIsNotNone(error)
+
+    def test_nonfinite_numbers_are_rejected(self):
+        now = datetime.now(timezone.utc)
+        event = {"id": "test", "home_team": "A", "away_team": "B",
+                 "commence_time": (now + timedelta(hours=2)).isoformat(),
+                 "bookmakers": [{"key": "winamax_fr", "markets": [{"key": "h2h",
+                     "outcomes": [{"name": "A", "price": "NaN"}, {"name": "B", "price": 3},
+                                  {"name": "Draw", "price": 3}]}]}]}
+        self.assertIsNone(scanner.normalize_event(event, "Test", now))
+        self.assertIsNone(scanner.normalize_event(None, "Test", now))
+        event["bookmakers"] = [None, {"key": "winamax_fr", "markets": None}]
+        self.assertIsNone(scanner.normalize_event(event, "Test", now))
+
+    def test_atomic_write_preserves_previous_valid_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "data.json"
+            scanner.atomic_json(path, {"valid": True})
+            with self.assertRaises(ValueError):
+                scanner.atomic_json(path, {"invalid": float("nan")})
+            self.assertEqual(json.loads(path.read_text()), {"valid": True})
+            self.assertFalse(path.with_suffix(".json.tmp").exists())
+
+    def test_http_error_does_not_expose_body(self):
+        from urllib.error import HTTPError
+        from io import BytesIO
+        error = HTTPError("https://example.invalid/?secret=test", 403, "Forbidden", {},
+                          BytesIO(b"private response data"))
+        with patch.object(scanner, "urlopen", side_effect=error):
+            _, _, message = scanner.request_json("https://example.invalid/", "Test")
+        self.assertEqual(message, "Test: API 403")
+
 
 if __name__ == "__main__":
     unittest.main()
