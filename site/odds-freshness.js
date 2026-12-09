@@ -6,6 +6,20 @@ function kickoff(match) {
   return new Date(match.time).toLocaleString("fr-FR", {dateStyle: "short", timeStyle: "short"});
 }
 
+function bookmakerUpdateLabel(match, book, now = Date.now()) {
+  const raw = match.book_updates?.[book];
+  const stamp = Date.parse(raw);
+  if (!raw || !Number.isFinite(stamp) || stamp > now) return "Horodatage bookmaker indisponible";
+  const date = new Date(stamp).toLocaleString("fr-FR", {dateStyle:"short", timeStyle:"short"});
+  return date + " · " + collectionAge(raw, now) + (now - stamp > 30 * 60000 ? " · à vérifier" : "");
+}
+
+function bookmakerUpdateCell(match, book) {
+  const manual = match.manual_updates?.[book];
+  const label = bookmakerUpdateLabel(match, book);
+  return "<td>" + escapeHtml(label) + (manual ? "<br><strong>Valeurs modifiées manuellement (non vérifiées par l’API)</strong>" : "") + "</td>";
+}
+
 function editableOdd(odd, book, match, outcome) {
   const label = `${BOOKS[book]} ${match} ${outcome}`;
   return `<input type="number" inputmode="decimal" min="1.01" step="0.01" required
@@ -22,6 +36,7 @@ function manualOddsVerificationTable(r) {
       rows.push(`<tr>
         <td><strong>${BOOKS[book]}</strong></td>
         <td>${label} · ${escapeHtml(match.title)}</td>
+        ${bookmakerUpdateCell(match, book)}
         <td class="odd">${editableOdd(odds["1"], book, label, "1")}</td>
         <td class="odd">${editableOdd(odds["N"], book, label, "N")}</td>
         <td class="odd">${editableOdd(odds["2"], book, label, "2")}</td>
@@ -29,7 +44,7 @@ function manualOddsVerificationTable(r) {
     }
   }
   return `<div style="overflow:auto"><table>
-    <thead><tr><th>Book</th><th>Match</th><th>1</th><th>N</th><th>2</th></tr></thead>
+    <thead><tr><th>Book</th><th>Match</th><th>Dernière mise à jour API</th><th>1</th><th>N</th><th>2</th></tr></thead>
     <tbody>${rows.join("")}</tbody>
   </table></div>`;
 }
@@ -72,7 +87,7 @@ function resultHtml(r, bals) {
       <h2>${escapeHtml(r.m1.title)}<br>${escapeHtml(r.m2.title)}</h2>
       <p class="muted">Coups d’envoi · ${kickoff(r.m1)} et ${kickoff(r.m2)}</p>
       <div class="result-metrics">
-        <div class="metric"><small>Cash garanti</small><strong>${money(r.cash)}</strong></div>
+        <div class="metric"><small>Retour minimum théorique</small><strong>${money(r.cash)}</strong></div>
         <div class="metric"><small>Freebets utilisés</small><strong>${money(r.totalFreebets)}</strong></div>
         <div class="metric"><small>Taux de conversion</small><strong>${pct(r.conversion)}</strong></div>
       </div>
@@ -81,7 +96,7 @@ function resultHtml(r, bals) {
 
       <form id="updateOdds" class="odds-check">
         <h3>Vérifier les cotes</h3>
-        <p>Modifie les cotes qui ont changé pour recalculer les mises sur ces deux matchs.</p>
+        <p>Les horodatages sont ceux transmis par l’API, pas une confirmation en temps réel. Les valeurs saisies manuellement ne sont pas vérifiées par l’API.</p>
         ${manualOddsVerificationTable(r)}
         <button type="submit" class="odds-action odds-ok">Recalculer ces deux matchs</button>
         <p id="oddsEditFeedback" role="status"></p>
@@ -113,6 +128,10 @@ els.results.addEventListener("submit", event => {
   for (const [key, value] of new FormData(form)) {
     const [book, label, outcome] = key.split(":");
     const match = matches[label === "Match 1" ? 0 : 1];
+    if (match.books[book][outcome] !== Number(value)) {
+      match.manual_updates ||= {};
+      match.manual_updates[book] = true;
+    }
     match.books[book][outcome] = Number(value);
   }
   const updated = optimizePair(matches[0], matches[1], lastBalances, books);
@@ -218,18 +237,18 @@ function show21(plan, funds, books) {
     if (document.getElementById("edit21")) els.results.textContent = "Un des matchs commence bientôt. Relance la recherche.";
   }, Math.max(0, cutoff - Date.now()));
   const oddsFields = plan.matches.flatMap((match, index) => books.filter(book => hasOdds21(match, book)).map(book =>
-    '<tr><td>' + escapeHtml(match.title) + '</td><td>' + BOOKS[book] + '</td>' +
+    '<tr><td>' + escapeHtml(match.title) + '</td><td>' + BOOKS[book] + '</td>' + bookmakerUpdateCell(match, book) +
     outcomes.map(outcome => '<td>' + editableOdd(match.books[book][outcome], book, String(index), outcome) + '</td>').join("") + '</tr>'
   )).join("");
   els.results.innerHTML = `<article class="result"><div class="content">
     <h2>Conversion en 21 paris</h2>
-    <p>${money(plan.cash)} de cash minimum · ${money(plan.totalFreebets)} de freebets utilisés · ${pct(plan.conversion)}</p>
+    <p>${money(plan.cash)} de retour minimum théorique · ${money(plan.totalFreebets)} de freebets utilisés · ${pct(plan.conversion)}</p>
     <ul>${plan.matches.map(match => `<li>${escapeHtml(match.title)} · ${kickoff(match)}</li>`).join("")}</ul>
     <p>18 triplés et 3 doublés couvrent les 27 scénarios. La recherche examine tous les trios de matchs éligibles et écarte les couvertures dont le taux maximal est trop faible.</p>
     <div style="overflow:auto"><table><thead><tr><th>Pari</th><th>Book</th><th>Cote</th><th>Freebet</th></tr></thead>
     <tbody>${plan.rows.map(row => `<tr><td>${row.issue.map((outcome, index) => escapeHtml(outcomeText(plan.matches[index], outcome))).join("<br>")}</td><td>${BOOKS[row.book]}</td><td>${row.odd.toFixed(2)}</td><td>${money(row.stake)}</td></tr>`).join("")}</tbody></table></div>
-    <form id="edit21" class="odds-check"><h3>Vérifier les cotes</h3>
-    <div style="overflow:auto"><table><thead><tr><th>Match</th><th>Book</th><th>1</th><th>N</th><th>2</th></tr></thead><tbody>${oddsFields}</tbody></table></div>
+    <form id="edit21" class="odds-check"><h3>Vérifier les cotes</h3><p>Les horodatages proviennent de l’API et ne garantissent pas une cote actuelle. Les valeurs manuelles ne sont pas vérifiées par l’API.</p>
+    <div style="overflow:auto"><table><thead><tr><th>Match</th><th>Book</th><th>Dernière mise à jour API</th><th>1</th><th>N</th><th>2</th></tr></thead><tbody>${oddsFields}</tbody></table></div>
     <button type="submit" class="odds-action odds-ok">Recalculer ces trois matchs</button><p id="feedback21" role="status"></p></form>
     </div></article>`;
 }
@@ -385,7 +404,12 @@ els.results.addEventListener("submit", event => {
   }
   for (const [key, value] of new FormData(event.target)) {
     const [book, index, outcome] = key.split(":");
-    matches[Number(index)].books[book][outcome] = Number(value);
+    const match = matches[Number(index)];
+    if (match.books[book][outcome] !== Number(value)) {
+      match.manual_updates ||= {};
+      match.manual_updates[book] = true;
+    }
+    match.books[book][outcome] = Number(value);
   }
   const updated = plan21(matches, plan.issues, funds, books);
   if (updated) show21(updated, funds, books);
