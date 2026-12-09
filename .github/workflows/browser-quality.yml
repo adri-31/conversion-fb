@@ -1,0 +1,42 @@
+name: Browser quality checks
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "tests/browser-smoke.cjs"
+      - ".github/workflows/browser-quality.yml"
+  pull_request:
+    paths:
+      - "site/**"
+      - "tests/browser-smoke.cjs"
+      - ".github/workflows/browser-quality.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install pinned browser test tooling
+        run: |
+          npm install --no-save --no-package-lock --no-audit --no-fund playwright@1.56.1
+          npx playwright install --with-deps chromium webkit
+      - name: Run isolated browser tests
+        run: |
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory site > /tmp/site-server.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8765/ >/dev/null; then break; fi
+            sleep 1
+          done
+          node --test tests/browser-smoke.cjs
