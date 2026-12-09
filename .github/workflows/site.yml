@@ -19,20 +19,33 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
-  issues: write
 
 concurrency:
   group: github-pages
   cancel-in-progress: false
 
 jobs:
+  quality:
+    # Scheduled scans use the already released code, and still run scanner tests.
+    if: github.event_name != 'schedule'
+    uses: ./.github/workflows/browser-quality.yml
+    permissions:
+      contents: read
+
   build:
+    needs: quality
+    if: ${{ !cancelled() && (needs.quality.result == 'success' || (github.event_name == 'schedule' && needs.quality.result == 'skipped')) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pages: read
+      issues: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -159,6 +172,34 @@ jobs:
               ], check=False)
           PY
 
+      - name: Record public deployment provenance
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          path = Path('site/data/odds.json')
+          raw = path.read_bytes()
+          def reject_constant(value):
+              raise ValueError(f'Invalid JSON constant: {value}')
+          data = json.loads(raw, parse_constant=reject_constant)
+          if not isinstance(data, dict) or not isinstance(data.get('events'), list):
+              raise ValueError('Invalid publication schema')
+          manifest = {
+              'commit': os.environ['GITHUB_SHA'],
+              'run_id': os.environ['GITHUB_RUN_ID'],
+              'run_attempt': os.environ['GITHUB_RUN_ATTEMPT'],
+              'built_at': datetime.now(timezone.utc).isoformat(),
+              'data_sha256': hashlib.sha256(raw).hexdigest(),
+              'data_bytes': len(raw),
+              'event_count': len(data['events']),
+          }
+          path.with_name('build.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
+          PY
+
       - name: Configure Pages
         uses: actions/configure-pages@v5
 
@@ -170,6 +211,10 @@ jobs:
   deploy:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
