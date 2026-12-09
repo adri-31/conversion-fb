@@ -6,6 +6,7 @@ on:
     paths:
       - "site/**"
       - "scripts/fetch_odds.py"
+      - "scripts/test_fetch_odds.py"
       - "scripts/check_conversion_alert.py"
       - ".github/alert-config.json"
       - ".github/workflows/site.yml"
@@ -48,8 +49,10 @@ jobs:
           key: odds-snapshots-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             odds-snapshots-
-      - name: Validate scanner syntax
-        run: python -m py_compile scripts/fetch_odds.py
+      - name: Validate scanner syntax and regression tests
+        run: |
+          python -m py_compile scripts/fetch_odds.py
+          python -m unittest discover -s scripts -p 'test_fetch_odds.py'
 
       - name: Fetch football odds within monthly quota
         env:
