@@ -48,7 +48,11 @@ class ScannerTests(unittest.TestCase):
             self.assertEqual(result["events"], [{**event, "collected_at": past}])
             self.assertEqual(result["api_status"], "unavailable")
             self.assertEqual(result["competitions"][0]["status"], "cached")
-            self.assertEqual(json.loads(cache.read_text()), original)
+            saved = json.loads(cache.read_text())
+            self.assertEqual(saved["snapshots"], original["snapshots"])
+            self.assertEqual(saved["last_success"], past)
+            self.assertEqual(len(saved["history"]), 1)
+            self.assertEqual(result["scan_history"][0]["errors"], 1)
 
     def test_expired_snapshot_is_excluded_but_retained(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -67,13 +71,33 @@ class ScannerTests(unittest.TestCase):
             result = json.loads(out.read_text())
             self.assertEqual(result["events"], [])
             self.assertEqual(result["competitions"][0]["status"], "stale")
-            self.assertEqual(json.loads(cache.read_text()), original)
+            saved = json.loads(cache.read_text())
+            self.assertEqual(saved["snapshots"], original["snapshots"])
+            self.assertEqual(saved["last_success"], past)
+            self.assertEqual(len(saved["history"]), 1)
+            self.assertEqual(result["scan_history"][0]["errors"], 1)
 
     def test_invalid_api_response_is_not_a_success(self):
         with patch.object(scanner, "request_json", return_value=({"unexpected": True}, {}, None)):
             events, quota, error = scanner.fetch_sport("Test", "soccer_epl")
         self.assertEqual(events, [])
         self.assertIsNotNone(error)
+
+    def test_rotation_covers_core_and_secondary(self):
+        sports = [(key, key) for key in scanner.PRIORITY] + [
+            ("Secondary " + str(i), "secondary_" + str(i)) for i in range(6)]
+        snapshots = {}
+        selected = set()
+        for i in range(3):
+            batch = scanner.select_sports(sports, snapshots, 5, False)
+            self.assertEqual(len(batch), 5)
+            self.assertEqual(sum(key in scanner.PRIORITY for _, key in batch), 3)
+            selected.update(key for _, key in batch)
+            for _, key in batch:
+                snapshots[key] = {"updated_at": "2026-12-09T0" + str(i) + ":00:00+00:00"}
+        self.assertEqual(selected, {key for _, key in sports})
+        self.assertEqual(len(scanner.select_sports(sports, snapshots, 0, False)), 0)
+        self.assertEqual(len(scanner.select_sports(sports, snapshots, 40, True)), len(sports))
 
 
 if __name__ == "__main__":
