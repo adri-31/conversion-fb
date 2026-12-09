@@ -168,6 +168,36 @@ for (const [label, engine, contextOptions] of [
       assert.equal(checks.triple.count, 21);
       assert.ok(Object.values(checks.triple.invariants).every(Boolean));
 
+      // Measure published-data rendering with realistic and larger synthetic datasets.
+      for (const count of [350, 1000]) {
+        const stamp = new Date().toISOString();
+        const startedAt = Date.now();
+        data = fixture({
+          events: Array.from({length: count}, (_, i) => ({
+            id: "fixture-" + i, title: "Test " + i,
+            time: new Date(Date.now() + 3600000).toISOString(),
+            collected_at: stamp, books: {}
+          })),
+          competitions: Array.from({length: 40}, (_, i) => ({
+            key: "fixture-" + i, label: "Compétition fictive " + i,
+            last_success_at: stamp, status: "refreshed", matches: 0
+          })),
+          scan_history: Array.from({length: 70}, () => ({
+            attempted_at: stamp, api_status: "available", succeeded: 5, planned: 5,
+            errors: 0, remaining: "300"
+          }))
+        });
+        await page.reload();
+        await status.filter({hasText: "Dernier scan réussi"}).waitFor();
+        await page.locator("summary").click();
+        const details = page.locator("#scanDetailsBody");
+        assert.match(await details.textContent(), new RegExp("moins de 24 h : " + count));
+        assert.equal(await details.locator("tbody tr").count(), 54);
+        const elapsed = Date.now() - startedAt;
+        console.log(label + " · " + count + " fixture records: " + elapsed + " ms (reload and render)");
+        assert.ok(elapsed < 15000, "Synthetic dataset rendering exceeded smoke-test budget");
+      }
+
       // No JavaScript crash across the tested states.
       assert.deepEqual(pageErrors, []);
       await context.close();
