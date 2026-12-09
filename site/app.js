@@ -25,11 +25,29 @@ function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>'"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"}[c]));
 }
 function saveSettings() {
-  localStorage.setItem("conversion-fb-v2", JSON.stringify({
-    wina: els.wina.value,
-    betclic: els.betclic.value,
-    unibet: els.unibet.value,
-  }));
+  try {
+    localStorage.setItem("conversion-fb-v2", JSON.stringify({
+      wina: els.wina.value,
+      betclic: els.betclic.value,
+      unibet: els.unibet.value,
+    }));
+  } catch {
+    // Storage can be disabled or full; the page must remain usable.
+  }
+}
+function clearLocalSettings() {
+  if (els.button.disabled) return;
+  let removed = true;
+  try { localStorage.removeItem("conversion-fb-v2"); }
+  catch { removed = false; }
+  [els.wina, els.betclic, els.unibet].forEach(el => { el.value = "0"; });
+  els.results.textContent = "";
+  els.progress.textContent = "";
+  els.summary.classList.add("hidden");
+  const notice = document.getElementById("privacyStatus");
+  if (notice) notice.textContent = removed
+    ? "Montants et résultats locaux effacés."
+    : "Montants affichés effacés. Impossible de confirmer l’effacement du stockage du navigateur.";
 }
 function restoreSettings() {
   try {
@@ -396,6 +414,53 @@ function renderScanHealth() {
     (historyRows ? "<h3>Historique des 14 dernières tentatives</h3><div style='overflow:auto'><table><thead><tr><th>Date</th><th>État API</th><th>Collectes réussies</th><th>Erreurs</th><th>Crédits restants</th></tr></thead><tbody>" + historyRows + "</tbody></table></div>" : "");
 }
 
+// Validate consumed fields before replacing a known-good dataset.
+function validPublishedData(value) {
+  const record = x => x !== null && typeof x === "object" && !Array.isArray(x);
+  const text = x => typeof x === "string" && x.trim().length > 0;
+  const stamp = x => typeof x === "string" && /(?:Z|[+-]\d{2}:\d{2})$/i.test(x) &&
+    Number.isFinite(Date.parse(x));
+  const optionalStamp = x => x == null || stamp(x);
+  const optionalText = x => x == null || typeof x === "string";
+  const counter = x => x == null || (Number.isSafeInteger(x) && x >= 0);
+  const quotaValue = x => x == null || (typeof x === "string" && /^\d+$/.test(x)) ||
+    (Number.isSafeInteger(x) && x >= 0);
+  if (!record(value) || !Array.isArray(value.events) ||
+      !optionalStamp(value.generated_at) || !optionalStamp(value.attempted_at) ||
+      !optionalStamp(value.next_scan_at) || !optionalText(value.error) ||
+      !optionalText(value.api_status) || !counter(value.sports_scanned) ||
+      !counter(value.sports_available) || !counter(value.sports_planned)) return false;
+  if (value.quota != null && (!record(value.quota) ||
+      !["remaining","used","last"].every(key => quotaValue(value.quota[key])))) return false;
+  if (value.errors != null && (!Array.isArray(value.errors) ||
+      !value.errors.every(item => typeof item === "string"))) return false;
+  if (value.events.length && !stamp(value.generated_at)) return false;
+  const ids = new Set();
+  for (const event of value.events) {
+    if (!record(event) || !["id","title","home","away"].every(key => text(event[key])) ||
+        event.home === event.away || !stamp(event.time) || !optionalStamp(event.collected_at) ||
+        !record(event.books) || ids.has(event.id)) return false;
+    ids.add(event.id);
+    for (const [book, prices] of Object.entries(event.books)) {
+      if (!Object.hasOwn(BOOKS, book) || !record(prices) ||
+          !["1","N","2"].every(key => typeof prices[key] === "number" &&
+            Number.isFinite(prices[key]) && prices[key] > 1)) return false;
+    }
+    if (event.book_updates != null && (!record(event.book_updates) ||
+        !Object.entries(event.book_updates).every(([book, time]) =>
+          Object.hasOwn(BOOKS, book) && optionalStamp(time)))) return false;
+  }
+  if (value.competitions != null && (!Array.isArray(value.competitions) ||
+      !value.competitions.every(item => record(item) && text(item.key) &&
+        text(item.label) && optionalStamp(item.last_success_at) && optionalText(item.status) &&
+        counter(item.matches)))) return false;
+  if (value.scan_history != null && (!Array.isArray(value.scan_history) ||
+      !value.scan_history.every(item => record(item) && stamp(item.attempted_at) &&
+        optionalText(item.api_status) && counter(item.succeeded) && counter(item.planned) &&
+        counter(item.errors) && quotaValue(item.remaining)))) return false;
+  return true;
+}
+
 let refreshInProgress = false;
 let refreshError = false;
 
@@ -406,7 +471,7 @@ async function refreshPublishedData() {
     const res = await fetch(`data/odds.json?t=${Date.now()}`, {cache:"no-store"});
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const incoming = await res.json();
-    if (!Array.isArray(incoming.events)) throw new Error("format de données invalide");
+    if (!validPublishedData(incoming)) throw new Error("format de données invalide");
     if (els.button.disabled) return;
     const oldStamp = dataset?.attempted_at || dataset?.generated_at;
     const newStamp = incoming.attempted_at || incoming.generated_at;
@@ -452,5 +517,6 @@ async function boot() {
 }
 
 els.button.addEventListener("click", calculate);
+document.getElementById("clearLocalSettings")?.addEventListener("click", clearLocalSettings);
 [els.wina, els.betclic, els.unibet].forEach(el => el.addEventListener("change", saveSettings));
 boot();

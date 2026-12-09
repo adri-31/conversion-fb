@@ -47,3 +47,9 @@ Les tests navigateur utilisent un serveur HTTP local et des réponses fictives. 
 - Le cache Actions est opportuniste : il peut être évincé et ne constitue pas une sauvegarde permanente.
 - Les dépendances et actions externes ne sont pas intégralement verrouillées par empreinte. Les tests de performance et l'audit externe de sécurité restent à effectuer.
 - Le dépôt et le site Pages sont publics. `noindex` ne constitue pas un contrôle d'accès.
+
+## Protection du client et confidentialité
+- Le document définit une politique CSP restrictive : scripts et connexions de même origine, aucun objet ni formulaire réseau, aucune base URL externe. Les styles inline restent permis pour l’interface existante. Une protection complète contre toutes les injections n’est pas garantie par cette politique.
+- Les champs consommés par le navigateur sont validés avant remplacement des données chargées : identifiants uniques, dates, tableaux, compteurs, prix numériques finis et structures internes. Une réponse invalide ne doit pas écraser la dernière version en mémoire.
+- Le navigateur stocke les montants localement. Le contrôle de confidentialité permet de supprimer la clé locale et de réinitialiser les montants et résultats affichés. L’accès à un stockage indisponible ne doit pas bloquer l’application.
+- La sauvegarde distincte du cache, l’audit des dépendances transitives et les règles administratives de protection de branche restent à réaliser.
