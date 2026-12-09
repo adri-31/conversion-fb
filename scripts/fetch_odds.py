@@ -168,12 +168,34 @@ def scan_budget(remaining, now, full):
     return daily
 
 
+def select_sports(sports, snapshots, budget, full):
+    """Refresh least recently collected competitions, preserving daily core coverage."""
+    priority = {key: i for i, key in enumerate(PRIORITY)}
+    def age_key(item):
+        label, key = item
+        return (snapshots.get(key, {}).get("updated_at", ""),
+                priority.get(key, len(PRIORITY)), label.casefold(), key)
+    core = sorted((item for item in sports if item[1] in priority), key=age_key)
+    secondary = sorted((item for item in sports if item[1] not in priority), key=age_key)
+    if full:
+        return (core + secondary)[:budget]
+    # Three core and two secondary slots at normal five-credit budget.
+    core_count = min(len(core), (budget * 3 + 4) // 5)
+    chosen = core[:core_count] + secondary[:max(0, budget - core_count)]
+    keys = {key for _, key in chosen}
+    chosen += [item for item in sorted(sports, key=age_key) if item[1] not in keys][:max(0, budget - len(chosen))]
+    return chosen
+
+
 def main():
     now = datetime.now(timezone.utc)
     generated_at = now.isoformat()
     cache = read_cache()
     snapshots = cache.get("snapshots", {})
     last_success = cache.get("last_success")
+    history = cache.get("history", [])
+    if not isinstance(history, list):
+        history = []
     errors = []
     quota = {}
     sports = []
@@ -204,13 +226,7 @@ def main():
                 if budget == 0:
                     api_status = "quota_paused"
                     errors.append("Collecte suspendue pour préserver le quota API mensuel.")
-                priority = {key: i for i, key in enumerate(PRIORITY)}
-                ranked = sorted(sports, key=lambda x: (
-                    priority.get(x[1], len(PRIORITY)),
-                    snapshots.get(x[1], {}).get("updated_at", ""),
-                    x[0].casefold(),
-                ))
-                planned = ranked[:budget]
+                planned = select_sports(sports, snapshots, budget, full)
                 for label, key in planned:
                     if remaining <= QUOTA_RESERVE:
                         errors.append("Collecte arrêtée pour préserver les crédits de sécurité.")
@@ -273,10 +289,21 @@ def main():
             if start is not None and start > now + MIN_START_DELAY and event.get("id"):
                 fresh_events[event["id"]] = {**event, "collected_at": snapshot.get("updated_at")}
 
-    CACHE.parent.mkdir(parents=True, exist_ok=True)
-    CACHE.write_text(json.dumps({"snapshots": snapshots, "last_success": last_success},
-                                ensure_ascii=False), encoding="utf-8")
     events = sorted(fresh_events.values(), key=lambda event: event["time"])
+    history = (history + [{
+        "attempted_at": generated_at,
+        "api_status": api_status,
+        "mode": "full" if full else "priority",
+        "planned": len(planned),
+        "attempted": attempted,
+        "succeeded": succeeded,
+        "errors": len(errors),
+        "remaining": quota.get("remaining"),
+        "matches": len(events),
+    }])[-70:]
+    CACHE.parent.mkdir(parents=True, exist_ok=True)
+    CACHE.write_text(json.dumps({"snapshots": snapshots, "last_success": last_success,
+                                "history": history}, ensure_ascii=False), encoding="utf-8")
     error = None if succeeded and events else (
         "aucun match exploitable" if succeeded else
         "aucun nouveau scan réussi ; données précédentes conservées"
@@ -286,11 +313,12 @@ def main():
         "attempted_at": generated_at,
         "api_status": api_status,
         "competitions": competition_health,
+        "scan_history": history,
         "freshness_limit_hours": int(FRESH_AGE.total_seconds() // 3600),
         "next_scan_at": next_scan(now).isoformat(),
         "events": events,
         "quota": quota,
-        "errors": errors,
+        "errors": [str(item).replace(API_KEY, "[masqué]") if API_KEY else str(item) for item in errors],
         "sports_scanned": succeeded,
         "sports_planned": len(planned),
         "sports_available": len(sports),
