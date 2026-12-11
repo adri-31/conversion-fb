@@ -356,7 +356,7 @@ def main():
         "competitions": competition_health,
         "scan_history": history,
         "freshness_limit_hours": int(FRESH_AGE.total_seconds() // 3600),
-        "next_scan_at": next_scan(now).isoformat(),
+        "next_scan_at": None if manual else next_scan(now).isoformat(),
         "events": events,
         "quota": quota,
         "errors": [str(item).replace(API_KEY, "[masqué]") if API_KEY else str(item) for item in errors],

@@ -406,7 +406,7 @@ function renderScanHealth() {
     "</td></tr>").join("");
   const overdue = dataset.next_scan_at && now > Date.parse(dataset.next_scan_at);
   details.innerHTML = "<p>Dernière tentative : " + attempt + " · dernier succès : " + last +
-    "<br>Prochain passage prévu : " + next + (overdue ? " (horaire dépassé, recharge la page)" : "") +
+    (dataset.next_scan_at ? "<br>Prochain passage prévu : " + next + (overdue ? " (horaire dépassé, recharge la page)" : "") : "<br>Collecte uniquement sur demande.") +
     "<br>Crédits restants : " + escapeHtml(remaining ?? "inconnu") +
     " · compétitions actualisées : " + Number(dataset.sports_scanned || 0) + "/" + Number(dataset.sports_available || 0) +
     " · matchs à venir collectés depuis moins de 24 h : " + eligible + "</p>" +

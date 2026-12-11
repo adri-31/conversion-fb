@@ -1,22 +1,7 @@
 name: Conversion FB site
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "site/**"
-      - "scripts/fetch_odds.py"
-      - "scripts/release_integrity.py"
-      - "scripts/test_fetch_odds.py"
-      - "scripts/check_conversion_alert.py"
-      - ".github/alert-config.json"
-      - ".github/workflows/site.yml"
   workflow_dispatch:
-  schedule:
-    # Deux tentatives quotidiennes ; dimanche matin, scan étendu si le quota le permet.
-    - cron: "17 7 * * 1-6"
-    - cron: "17 7 * * 0"
-    - cron: "17 17 * * *"
 
 permissions:
   contents: read
@@ -27,15 +12,12 @@ concurrency:
 
 jobs:
   quality:
-    # Scheduled scans use the already released code, and still run scanner tests.
-    if: github.event_name != 'schedule'
     uses: ./.github/workflows/browser-quality.yml
     permissions:
       contents: read
 
   build:
     needs: quality
-    if: ${{ !cancelled() && (needs.quality.result == 'success' || (github.event_name == 'schedule' && needs.quality.result == 'skipped')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -74,7 +56,7 @@ jobs:
       - name: Fetch football odds within monthly quota
         env:
           THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
-          SCAN_MODE: ${{ github.event_name == 'workflow_dispatch' && 'manual' || github.event.schedule == '17 7 * * 0' && 'full' || 'priority' }}
+          SCAN_MODE: manual
         run: python scripts/fetch_odds.py
 
       - name: Save odds snapshots

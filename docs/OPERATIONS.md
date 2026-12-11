@@ -11,14 +11,14 @@
 1. Créer une branche et ouvrir une pull request.
 2. Examiner les changements et exécuter Browser quality checks (tests Python + navigateurs).
 3. Ne fusionner que si les contrôles sont verts. Les règles de protection de branche doivent être configurées séparément dans GitHub si disponibles.
-4. Le workflow de publication relance les contrôles hors ligne sur les changements et les lancements manuels. Les scans planifiés exécutent les tests Python et syntaxiques sans réinstaller les navigateurs.
+4. Le workflow de publication est déclenché uniquement manuellement. Les changements de code déclenchent les contrôles hors ligne séparés, sans requête fournisseur.
 5. Le job de publication dispose des permissions nécessaires à Pages ; le job de construction ne détient pas le jeton OIDC de publication.
 
 ## Traçabilité
 - `data/build.json` : commit, identifiant et tentative du workflow, heure de construction, nombre de lignes d'événements, taille et empreinte SHA-256 du JSON publié.
 - `data/odds.json` : dernier succès, dernière tentative, fraîcheur par compétition et historique.
 - Les heures de collecte et celles transmises par les sources externes sont distinctes.
-- L'heure affichée pour le prochain scan est indicative ; GitHub peut retarder une exécution.
+- Il n'existe plus de prochain scan programmé.
 
 ## Incident et reprise
 | Incident | Diagnostic | Action |
@@ -64,5 +64,5 @@ Les tests navigateur utilisent un serveur HTTP local et des réponses fictives. 
 ## Actualisation à la demande
 - Le bouton appelle le serveur Render existant, qui authentifie un code partagé puis déclenche le workflow GitHub Pages. Aucun secret GitHub ni fournisseur dans le navigateur.
 - Configurer sur Render `FREEBET_GITHUB_TOKEN` (jeton finement limité à ce dépôt, Actions lecture/écriture) et `FREEBET_REFRESH_CODE` (code privé d'au moins 16 caractères). Ne pas transmettre ces valeurs dans le dépôt.
-- Une exécution manuelle consomme au maximum 5 crédits disponibles, sans réserve. Les scans programmés conservent leur garde-fou habituel. Le quota réel est vérifié côté collecteur à chaque exécution ; à zéro, aucun appel de cotes payant.
+- Une exécution manuelle consomme au maximum 5 crédits disponibles, sans réserve. Aucun scan programmé ni scan sur push : seuls les lancements manuels déclenchent la collecte et la publication. La première publication du nouveau bouton doit être lancée manuellement depuis GitHub Actions. Le quota réel est vérifié côté collecteur à chaque exécution ; à zéro, aucun appel de cotes payant.
 - Le bouton attend une nouvelle publication ; il ne promet pas une mise à jour instantanée. Le code est partagé hors du site. Les crédits affichés datent du dernier contrôle.
