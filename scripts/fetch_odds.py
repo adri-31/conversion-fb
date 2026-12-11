@@ -198,7 +198,9 @@ def monthly_slots(now):
     return 1 + days * len(SCAN_HOURS) + future_today
 
 
-def scan_budget(remaining, now, full):
+def scan_budget(remaining, now, full, manual=False):
+    if manual:
+        return min(5, max(0, remaining))
     usable = max(0, remaining - QUOTA_RESERVE)
     slots = monthly_slots(now)
     daily = min(5, usable // slots)
@@ -244,8 +246,10 @@ def main():
     refreshed = set()
     failed = set()
     api_status = "unavailable"
-    # GitHub passes the triggering cron; push/manual runs use the light scan.
-    full = os.environ.get("SCAN_MODE") == "full" or not snapshots
+    # Manual scans use up to five remaining credits; scheduled scans keep their reserve.
+    manual = os.environ.get("SCAN_MODE") == "manual"
+    full = not manual and (os.environ.get("SCAN_MODE") == "full" or not snapshots)
+    reserve = 0 if manual else QUOTA_RESERVE
     if not API_KEY:
         errors.append("clé API GitHub non configurée")
     else:
@@ -261,13 +265,13 @@ def main():
                 api_status = "quota_unknown"
                 errors.append("quota API inconnu : collecte suspendue par sécurité")
             if remaining is not None:
-                budget = scan_budget(remaining, now, full)
+                budget = scan_budget(remaining, now, full, manual=manual)
                 if budget == 0:
                     api_status = "quota_paused"
-                    errors.append("Collecte suspendue pour préserver le quota API mensuel.")
+                    errors.append("Quota API épuisé : attendre son renouvellement." if manual else "Collecte suspendue pour préserver le quota API mensuel.")
                 planned = select_sports(sports, snapshots, budget, full)
                 for label, key in planned:
-                    if remaining <= QUOTA_RESERVE:
+                    if remaining <= reserve:
                         errors.append("Collecte arrêtée pour préserver les crédits de sécurité.")
                         break
                     attempted += 1
@@ -332,7 +336,7 @@ def main():
     history = (history + [{
         "attempted_at": generated_at,
         "api_status": api_status,
-        "mode": "full" if full else "priority",
+        "mode": "manual" if manual else "full" if full else "priority",
         "planned": len(planned),
         "attempted": attempted,
         "succeeded": succeeded,
@@ -359,7 +363,7 @@ def main():
         "sports_scanned": succeeded,
         "sports_planned": len(planned),
         "sports_available": len(sports),
-        "scan_mode": "full" if full else "priority",
+        "scan_mode": "manual" if manual else "full" if full else "priority",
         "complete_scan": bool(sports) and succeeded == len(sports),
         "books": list(BOOKS),
         "error": error,

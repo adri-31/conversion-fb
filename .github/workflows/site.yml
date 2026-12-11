@@ -74,7 +74,7 @@ jobs:
       - name: Fetch football odds within monthly quota
         env:
           THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
-          SCAN_MODE: ${{ github.event.schedule == '17 7 * * 0' && 'full' || 'priority' }}
+          SCAN_MODE: ${{ github.event_name == 'workflow_dispatch' && 'manual' || github.event.schedule == '17 7 * * 0' && 'full' || 'priority' }}
         run: python scripts/fetch_odds.py
 
       - name: Save odds snapshots

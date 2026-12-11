@@ -376,6 +376,8 @@ function renderScanHealth() {
   }[dataset.api_status] || "État API non vérifié";
   const fresh = scanIsFresh(dataset, now);
   const remaining = dataset.quota?.remaining;
+  const manualQuota = document.getElementById("manualQuota");
+  if (manualQuota) manualQuota.textContent = "Crédits restants au dernier contrôle : " + (remaining ?? "inconnu") + (Number(remaining) === 0 && remaining != null ? " · quota épuisé, attendre son renouvellement." : "");
   const last = displayDate(dataset.generated_at);
   const attempt = displayDate(dataset.attempted_at);
   const next = displayDate(dataset.next_scan_at);
@@ -506,6 +508,41 @@ async function refreshPublishedData() {
   }
 }
 
+async function requestManualRefresh() {
+  const button = document.getElementById("manualRefreshBtn");
+  const code = document.getElementById("manualCode");
+  const status = document.getElementById("manualRefreshStatus");
+  if (!button || !code || !status || button.disabled) return;
+  if (!code.value.trim()) { status.textContent = "Saisis le code d'accès partagé."; code.focus(); return; }
+  button.disabled = true;
+  status.textContent = "Connexion au serveur de collecte…";
+  const oldStamp = dataset?.attempted_at || dataset?.generated_at;
+  try {
+    const response = await fetch("https://lay3combi-bot.onrender.com/freebet/refresh", {
+      method: "POST", headers: {"X-Freebet-Code": code.value.trim()},
+      signal: AbortSignal.timeout(90000), credentials: "omit"
+    });
+    if (response.status === 401) { status.textContent = "Code d'accès incorrect."; return; }
+    if (response.status === 503) { status.textContent = "Actualisation manuelle indisponible : serveur non configuré."; return; }
+    if (response.status !== 202 && response.status !== 409) throw new Error("HTTP " + response.status);
+    status.textContent = response.status === 202 ? "Scan demandé. En attente de la publication des nouvelles cotes…" : "Un scan est déjà en cours ou vient d'être demandé. En attente des nouvelles données…";
+    for (let i = 0; i < 40; i++) {
+      await new Promise(resolve => setTimeout(resolve, 15000));
+      await refreshPublishedData();
+      const stamp = dataset?.attempted_at || dataset?.generated_at;
+      if (stamp && stamp !== oldStamp) {
+        status.textContent = dataset.api_status === "quota_paused" ? "Quota insuffisant ou épuisé. Les dernières données sont conservées." :
+          dataset.api_status === "available" && Number(dataset.sports_scanned) > 0 ? "Actualisation terminée. Tu peux relancer le calcul." :
+          "Tentative terminée : consulte l'état des données avant de relancer.";
+        return;
+      }
+    }
+    status.textContent = "Publication non confirmée. Consulte l'état des données ou réessaie plus tard.";
+  } catch (error) {
+    status.textContent = "Actualisation non confirmée : serveur indisponible ou délai dépassé. Les cotes précédentes restent accessibles.";
+  } finally { button.disabled = false; }
+}
+
 async function boot() {
   restoreSettings();
   await refreshPublishedData();
@@ -516,6 +553,7 @@ async function boot() {
   });
 }
 
+document.getElementById("manualRefreshBtn")?.addEventListener("click", requestManualRefresh);
 els.button.addEventListener("click", calculate);
 document.getElementById("clearLocalSettings")?.addEventListener("click", clearLocalSettings);
 [els.wina, els.betclic, els.unibet].forEach(el => el.addEventListener("change", saveSettings));

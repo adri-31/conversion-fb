@@ -60,3 +60,9 @@ Les tests navigateur utilisent un serveur HTTP local et des réponses fictives. 
 - Pour vérifier une restauration, télécharger et extraire l’artefact dans un dossier isolé, puis lancer depuis une copie du dépôt : `python scripts/release_integrity.py verify --root <dossier_extrait>`. Ne pas republier automatiquement une archive ancienne ; elle conserve ses dates d’origine et peut être périmée.
 - Les tests hors ligne vérifient la copie dans un dossier distinct, la perte d’un fichier, la modification du JavaScript, l’altération du JSON et l’incohérence du manifeste. Le test d’une restauration depuis un artefact réel reste distinct.
 - Limites : cette archive dépend encore de GitHub, ne reconstitue pas le cache complet et ne constitue pas une sauvegarde indépendante du fournisseur d’hébergement. Une empreinte stockée avec les fichiers détecte une corruption, mais ne prouve pas l’authenticité face à un attaquant qui peut modifier le manifeste.
+
+## Actualisation à la demande
+- Le bouton appelle le serveur Render existant, qui authentifie un code partagé puis déclenche le workflow GitHub Pages. Aucun secret GitHub ni fournisseur dans le navigateur.
+- Configurer sur Render `FREEBET_GITHUB_TOKEN` (jeton finement limité à ce dépôt, Actions lecture/écriture) et `FREEBET_REFRESH_CODE` (code privé d'au moins 16 caractères). Ne pas transmettre ces valeurs dans le dépôt.
+- Une exécution manuelle consomme au maximum 5 crédits disponibles, sans réserve. Les scans programmés conservent leur garde-fou habituel. Le quota réel est vérifié côté collecteur à chaque exécution ; à zéro, aucun appel de cotes payant.
+- Le bouton attend une nouvelle publication ; il ne promet pas une mise à jour instantanée. Le code est partagé hors du site. Les crédits affichés datent du dernier contrôle.
