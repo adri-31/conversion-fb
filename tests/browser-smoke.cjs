@@ -250,3 +250,24 @@ for (const [label, engine, contextOptions] of [
     }
   });
 }
+
+ test("manual refresh: no code, zero quota message", async () => {
+  const browser = await chromium.launch({headless:true});
+  try {
+    const page = await browser.newPage();
+    let calls=0;
+    await page.route("**/data/odds.json*", route=>route.fulfill({json:fixture()}));
+    await page.route("https://lay3combi-bot.onrender.com/freebet/refresh", route=>{
+      calls++;
+      assert.equal(route.request().method(),"POST");
+      return route.fulfill({status:429,headers:{"access-control-allow-origin":"*"},json:{code:"quota_exhausted"}});
+    });
+    await page.goto(baseURL+"/");
+    await page.locator("#dataStatus").filter({hasText:"Dernier scan réussi"}).waitFor();
+    assert.equal(calls,0);
+    assert.equal(await page.locator("#manualCode").count(),0);
+    await page.locator("#manualRefreshBtn").click();
+    await page.locator("#manualRefreshStatus").filter({hasText:"Plus de crédits disponibles"}).waitFor();
+    assert.equal(calls,1);
+  } finally {await browser.close();}
+});
