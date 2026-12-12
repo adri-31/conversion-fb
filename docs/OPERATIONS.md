@@ -62,7 +62,8 @@ Les tests navigateur utilisent un serveur HTTP local et des réponses fictives. 
 - Limites : cette archive dépend encore de GitHub, ne reconstitue pas le cache complet et ne constitue pas une sauvegarde indépendante du fournisseur d’hébergement. Une empreinte stockée avec les fichiers détecte une corruption, mais ne prouve pas l’authenticité face à un attaquant qui peut modifier le manifeste.
 
 ## Actualisation à la demande
-- Le bouton appelle le serveur Render existant, qui authentifie un code partagé puis déclenche le workflow GitHub Pages. Aucun secret GitHub ni fournisseur dans le navigateur.
-- Configurer sur Render `FREEBET_GITHUB_TOKEN` (jeton finement limité à ce dépôt, Actions lecture/écriture) et `FREEBET_REFRESH_CODE` (code privé d'au moins 16 caractères). Ne pas transmettre ces valeurs dans le dépôt.
-- Une exécution manuelle consomme au maximum 5 crédits disponibles, sans réserve. Aucun scan programmé ni scan sur push : seuls les lancements manuels déclenchent la collecte et la publication. La première publication du nouveau bouton doit être lancée manuellement depuis GitHub Actions. Le quota réel est vérifié côté collecteur à chaque exécution ; à zéro, aucun appel de cotes payant.
-- Le bouton attend une nouvelle publication ; il ne promet pas une mise à jour instantanée. Le code est partagé hors du site. Les crédits affichés datent du dernier contrôle.
+- Le bouton public appelle le serveur Render, qui utilise sa clé THE_ODDS_API_KEY existante. Aucun code partagé, aucun jeton GitHub supplémentaire.
+- Uniquement POST /freebet/refresh déclenche une collecte (maximum cinq crédits par clic). GET /freebet/data lit le cache mémoire sans contacter le fournisseur. Les publications GitHub ne collectent plus aucune cote et conservent le dernier JSON statique disponible.
+- Le quota réel est vérifié avant les requêtes de cotes; à zéro, le bouton affiche un message. Les clics simultanés et les relances pendant 30 secondes sont bloqués.
+- Cache Render volatil : en cas de redémarrage, la dernière publication statique reste la solution de repli, jusqu'au prochain clic. Le bouton public est accessible à quiconque connaît l'adresse; le quota peut être partagé avec le bot Discord.
+- Les alertes GitHub liées à la collecte ne sont plus déclenchées par la publication. Le moteur de calcul local est inchangé.

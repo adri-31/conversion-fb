@@ -372,7 +372,7 @@ function renderScanHealth() {
     degraded: "API partiellement accessible",
     unavailable: "API indisponible lors du dernier scan",
     quota_unknown: "Quota inconnu · collecte suspendue",
-    quota_paused: "Collecte suspendue pour préserver le quota"
+    quota_paused: "Quota épuisé ou insuffisant"
   }[dataset.api_status] || "État API non vérifié";
   const fresh = scanIsFresh(dataset, now);
   const remaining = dataset.quota?.remaining;
@@ -463,6 +463,7 @@ function validPublishedData(value) {
   return true;
 }
 
+const MANUAL_API = "https://lay3combi-bot.onrender.com/freebet";
 let refreshInProgress = false;
 let refreshError = false;
 
@@ -472,7 +473,16 @@ async function refreshPublishedData() {
   try {
     const res = await fetch(`data/odds.json?t=${Date.now()}`, {cache:"no-store"});
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const incoming = await res.json();
+    let incoming = await res.json();
+    if (location.hostname === "adri-31.github.io") {
+      try {
+        const live = await fetch(MANUAL_API + "/data", {cache:"no-store", signal:AbortSignal.timeout(6000)});
+        if (live.ok) {
+          const candidate = await live.json();
+          if (validPublishedData(candidate) && Date.parse(candidate.attempted_at || candidate.generated_at) >= (Date.parse(incoming.attempted_at || incoming.generated_at) || 0)) incoming = candidate;
+        }
+      } catch { /* cached static data remains available */ }
+    }
     if (!validPublishedData(incoming)) throw new Error("format de données invalide");
     if (els.button.disabled) return;
     const oldStamp = dataset?.attempted_at || dataset?.generated_at;
@@ -510,37 +520,34 @@ async function refreshPublishedData() {
 
 async function requestManualRefresh() {
   const button = document.getElementById("manualRefreshBtn");
-  const code = document.getElementById("manualCode");
   const status = document.getElementById("manualRefreshStatus");
-  if (!button || !code || !status || button.disabled) return;
-  if (!code.value.trim()) { status.textContent = "Saisis le code d'accès partagé."; code.focus(); return; }
+  if (!button || !status || button.disabled) return;
   button.disabled = true;
-  status.textContent = "Connexion au serveur de collecte…";
-  const oldStamp = dataset?.attempted_at || dataset?.generated_at;
+  status.textContent = "Actualisation en cours…";
   try {
-    const response = await fetch("https://lay3combi-bot.onrender.com/freebet/refresh", {
-      method: "POST", headers: {"X-Freebet-Code": code.value.trim()},
-      signal: AbortSignal.timeout(90000), credentials: "omit"
+    const response = await fetch(MANUAL_API + "/refresh", {
+      method:"POST", credentials:"omit", signal:AbortSignal.timeout(95000)
     });
-    if (response.status === 401) { status.textContent = "Code d'accès incorrect."; return; }
-    if (response.status === 503) { status.textContent = "Actualisation manuelle indisponible : serveur non configuré."; return; }
-    if (response.status !== 202 && response.status !== 409) throw new Error("HTTP " + response.status);
-    status.textContent = response.status === 202 ? "Scan demandé. En attente de la publication des nouvelles cotes…" : "Un scan est déjà en cours ou vient d'être demandé. En attente des nouvelles données…";
-    for (let i = 0; i < 40; i++) {
-      await new Promise(resolve => setTimeout(resolve, 15000));
-      await refreshPublishedData();
-      const stamp = dataset?.attempted_at || dataset?.generated_at;
-      if (stamp && stamp !== oldStamp) {
-        status.textContent = dataset.api_status === "quota_paused" ? "Quota insuffisant ou épuisé. Les dernières données sont conservées." :
-          dataset.api_status === "available" && Number(dataset.sports_scanned) > 0 ? "Actualisation terminée. Tu peux relancer le calcul." :
-          "Tentative terminée : consulte l'état des données avant de relancer.";
-        return;
-      }
+    const result = await response.json();
+    if (validPublishedData(result.data)) {
+      const currentStamp = Date.parse(dataset?.attempted_at || dataset?.generated_at) || 0;
+      const incomingStamp = Date.parse(result.data.attempted_at || result.data.generated_at) || 0;
+      if (incomingStamp >= currentStamp) {dataset = result.data; refreshError = false; renderScanHealth();}
     }
-    status.textContent = "Publication non confirmée. Consulte l'état des données ou réessaie plus tard.";
-  } catch (error) {
-    status.textContent = "Actualisation non confirmée : serveur indisponible ou délai dépassé. Les cotes précédentes restent accessibles.";
-  } finally { button.disabled = false; }
+    if (response.status === 429 && result.code === "quota_exhausted") {
+      status.textContent = "Plus de crédits disponibles. Attends le renouvellement du quota mensuel.";
+      const quota = document.getElementById("manualQuota");
+      if (quota) quota.textContent = "Crédits restants : 0";
+      return;
+    }
+    if (response.status === 409) {status.textContent = "Actualisation déjà en cours ou récente. Réessaie dans quelques instants.";return;}
+    if (!response.ok || !validPublishedData(result.data)) throw new Error("refresh failed");
+    status.textContent = "Cotes actualisées." + (Number(result.data.quota?.remaining) === 0 && result.data.quota?.remaining != null ? " Plus de crédits disponibles jusqu'au renouvellement du quota." : "");
+    const notice = document.getElementById("reloadStatus");
+    if (notice && els.results.textContent.trim()) notice.textContent = "Nouvelles cotes disponibles. Relance le calcul pour mettre à jour tes résultats.";
+  } catch {
+    status.textContent = "Actualisation indisponible. Les dernières cotes restent accessibles.";
+  } finally {button.disabled = false;}
 }
 
 async function boot() {
