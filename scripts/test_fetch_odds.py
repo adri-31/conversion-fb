@@ -165,5 +165,12 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(message, "Test: API 403")
 
 
+class ManualQuotaTests(unittest.TestCase):
+    def test_manual_budget(self):
+        now = datetime.now(timezone.utc)
+        for credits, expected in [(0, 0), (1, 1), (4, 4), (5, 5), (500, 5)]:
+            self.assertEqual(scanner.scan_budget(credits, now, False, manual=True), expected)
+
+
 if __name__ == "__main__":
     unittest.main()

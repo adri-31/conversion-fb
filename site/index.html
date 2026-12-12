@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="robots" content="noindex,nofollow,noarchive" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://lay3combi-bot.onrender.com; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'" />
   <meta name="referrer" content="no-referrer" />
   <title>Conversion Freebets</title>
   <link rel="stylesheet" href="style.css" />
@@ -20,6 +20,13 @@
       <div id="dataStatus" class="status">Chargement des cotes…</div>
     </header>
 
+    <section class="panel" style="margin-bottom:1rem">
+      <h2>Actualisation des cotes</h2>
+      <p id="manualQuota" aria-live="polite">Crédits restants : en attente du dernier scan.</p>
+      <label>Code d'accès partagé <input id="manualCode" type="password" autocomplete="off" maxlength="128" /></label>
+      <button id="manualRefreshBtn" class="primary" type="button">Actualiser les cotes maintenant</button>
+      <p id="manualRefreshStatus" role="status">Aucun scan automatique. Un scan manuel consomme jusqu'à 5 crédits. Les cotes actuelles restent disponibles pendant l'actualisation.</p>
+    </section>
     <details class="panel" style="margin-bottom:1rem">
       <summary>État des données et fraîcheur par compétition</summary>
       <div id="scanDetailsBody" aria-live="polite">Chargement…</div>
@@ -65,7 +72,7 @@
       <p>Vérifie les cotes et les conditions de tes freebets avant de saisir les mises. Tu peux corriger les cotes directement dans le résultat.</p>
     </footer>
   </main>
-  <script src="app.js?v=7"></script>
+  <script src="app.js?v=8"></script>
   <script src="odds-freshness.js?v=6"></script>
 </body>
 </html>
